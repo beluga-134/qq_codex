@@ -2,17 +2,16 @@
 //! 主题模块见同目录文件；本文件只保留模块声明与 run()。
 
 mod applog;
-mod chat;
+mod contacts;
 mod notes;
 mod projects;
 mod pty;
-mod terminal_exec;
 mod terminal_files;
+mod token_usage;
 mod types;
 
-use chat::{
-    bootstrap, create_terminal_contact, execute_terminal, generate_reply, get_conversation,
-    mark_read, rename_terminal_contact, send_message, set_presence, ChatStore,
+use contacts::{
+    bootstrap, create_terminal_contact, rename_terminal_contact, set_presence, ContactStore,
 };
 use notes::{read_notes, write_notes};
 use projects::{
@@ -25,6 +24,7 @@ use terminal_files::{
     export_terminal_image, open_terminal_file, read_terminal_image, save_terminal_image,
     stat_terminal_image,
 };
+use token_usage::{token_usage_last, token_usage_snapshot};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -56,16 +56,12 @@ pub fn run() {
 
             Ok(())
         })
-        .manage(Mutex::new(ChatStore::demo()))
+        .manage(Mutex::new(ContactStore::new()))
         .manage(PtyState::default())
         .invoke_handler(tauri::generate_handler![
             bootstrap,
-            get_conversation,
-            send_message,
-            generate_reply,
             create_terminal_contact,
             rename_terminal_contact,
-            execute_terminal,
             parse_project_folder,
             open_project_folder_in_onecommander,
             project_store_path,
@@ -83,8 +79,9 @@ pub fn run() {
             open_terminal_file,
             read_notes,
             write_notes,
-            mark_read,
             set_presence,
+            token_usage_last,
+            token_usage_snapshot,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Retro Messenger")
@@ -93,74 +90,17 @@ pub fn run() {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use crate::chat::*;
+    use crate::contacts::*;
     use crate::projects::*;
     use crate::pty::*;
-    use crate::terminal_exec::*;
     use crate::terminal_files::*;
     use crate::types::*;
     use std::path::{Path, PathBuf};
 
     #[test]
-    fn send_message_trims_and_validates_input() {
-        let mut store = ChatStore::demo();
-        let message = store
-            .send_message("ache", "  你好，晚上聊！\r\n  ")
-            .expect("valid message should be accepted");
-
-        assert_eq!(message.text, "你好，晚上聊！");
-        assert!(message.outgoing);
-        assert_eq!(store.active_contact_id, "ache");
-        assert_eq!(store.contact("ache").unwrap().last_message, message.text);
-        assert!(store.send_message("ache", " \n\t ").is_err());
-        assert!(store
-            .send_message("ache", &"好".repeat(MAX_MESSAGE_CHARS + 1))
-            .is_err());
-        assert!(store.send_message("missing", "hello").is_err());
-    }
-
-    #[test]
-    fn generated_reply_is_contextual_and_deterministic() {
-        let contact = ChatStore::demo().contact("ache").unwrap().clone();
-        assert_eq!(
-            contextual_reply(&contact, "文件已经发给你了"),
-            contextual_reply(&contact, "文件已经发给你了")
-        );
-        assert!(contextual_reply(&contact, "文件已经发给你了").contains("收到"));
-
-        let mut store = ChatStore::demo();
-        store.send_message("ache", "明天几点开会？").unwrap();
-        let reply = store.generate_reply("ache").unwrap();
-        assert!(!reply.outgoing);
-        assert!(reply.read);
-        assert!(reply.text.contains("准时"));
-        assert_eq!(store.contact("ache").unwrap().unread_count, 0);
-
-        store.mark_read("linxia").unwrap();
-        let background_reply = store.generate_reply("ache").unwrap();
-        assert!(!background_reply.read);
-        assert_eq!(store.contact("ache").unwrap().unread_count, 1);
-    }
-
-    #[test]
-    fn terminal_executes_commands_and_records_the_session() {
-        let mut store = ChatStore::demo();
-        let execution = store.execute_terminal("echo retro-terminal").unwrap();
-
-        assert!(execution.success);
-        assert_eq!(execution.exit_code, Some(0));
-        assert!(execution.output_message.text.contains("retro-terminal"));
-        assert_eq!(store.active_contact_id, TERMINAL_ID);
-        assert_eq!(
-            store.contact(TERMINAL_ID).unwrap().last_message,
-            execution.output_message.text
-        );
-        assert!(store.execute_terminal(" \n ").is_err());
-    }
-
-    #[test]
     fn terminal_contacts_are_independent_and_numbered() {
-        let mut store = ChatStore::demo();
+        let mut store = ContactStore::new();
+        assert_eq!(store.active_contact_id, TERMINAL_ID);
         let second = store.create_terminal_contact();
         let third = store.create_terminal_contact();
 
@@ -169,15 +109,14 @@ pub(crate) mod tests {
         assert_eq!(third.id, "terminal-3");
         assert_eq!(third.group, "工具");
         assert_eq!(store.active_contact_id, third.id);
-        assert!(store.conversation(&second.id).unwrap().is_empty());
-        assert_eq!(store.snapshot().contacts.len(), 8);
+        assert_eq!(store.snapshot().contacts.len(), 3);
 
         let renamed = store
             .rename_terminal_contact(&second.id, "  项目终端  ")
             .unwrap();
         assert_eq!(renamed.display_name, "项目终端");
         assert_eq!(store.contact(&second.id).unwrap().display_name, "项目终端");
-        assert!(store.rename_terminal_contact("ache", "错误名称").is_err());
+        assert!(store.rename_terminal_contact("me", "错误名称").is_err());
         assert!(store.rename_terminal_contact(&third.id, "   ").is_err());
         assert!(store
             .rename_terminal_contact(&third.id, &"终".repeat(25))
@@ -436,24 +375,6 @@ pub(crate) mod tests {
         }
     }
 
-    #[test]
-    fn terminal_help_matches_the_platform_shell() {
-        let help = terminal_help_text();
-
-        #[cfg(target_os = "windows")]
-        {
-            assert!(help.contains("WSL"));
-            assert!(help.contains("pwd"));
-            assert!(!help.contains("20 秒"));
-        }
-
-        #[cfg(not(target_os = "windows"))]
-        {
-            assert!(help.contains("pwd"));
-            assert!(help.contains("20 秒"));
-        }
-    }
-
     #[cfg(target_os = "windows")]
     #[test]
     fn windows_project_folder_expands_the_default_wsl_home() {
@@ -466,17 +387,6 @@ pub(crate) mod tests {
             format!("{}/project/win_edge/download", home.trim_end_matches('/'))
         );
         assert!(!resolved.wsl_path.contains('~'));
-    }
-
-    #[cfg(target_os = "windows")]
-    #[test]
-    fn windows_wsl_terminal_command_preserves_utf8_output() {
-        let (text, exit_code, success) =
-            run_terminal_command("printf '中文输出正常\\n'", &terminal_working_directory());
-
-        assert!(success, "WSL command failed: {text}");
-        assert_eq!(exit_code, Some(0));
-        assert!(text.contains("中文输出正常"), "unexpected output: {text}");
     }
 
     #[cfg(target_os = "windows")]
@@ -500,26 +410,15 @@ pub(crate) mod tests {
 
     #[test]
     fn state_snapshot_read_and_presence_changes_stay_consistent() {
-        let mut store = ChatStore::demo();
-        assert_eq!(store.contact("linxia").unwrap().unread_count, 2);
-
-        let contact = store.mark_read("linxia").unwrap();
-        assert_eq!(contact.unread_count, 0);
-        assert_eq!(store.active_contact_id, "linxia");
-        assert!(store
-            .conversation("linxia")
-            .unwrap()
-            .iter()
-            .all(|message| message.outgoing || message.read));
-
+        let mut store = ContactStore::new();
         let current_user = store.set_presence(" Away ").unwrap();
         assert_eq!(current_user.presence, "away");
         assert!(store.set_presence("sleeping").is_err());
 
         let snapshot = store.snapshot();
         assert_eq!(snapshot.current_user.presence, "away");
-        assert_eq!(snapshot.contacts.len(), 6);
-        assert_eq!(snapshot.active_contact_id, "linxia");
+        assert_eq!(snapshot.contacts.len(), 1);
+        assert_eq!(snapshot.active_contact_id, TERMINAL_ID);
     }
 
     #[test]

@@ -3,7 +3,11 @@ param(
     # 清空 cargo 构建缓存后全量重建（feature 切换后指纹错乱时用）
     [switch]$Clean,
     # 覆盖编译目标目录（诊断磁盘问题时切到 C:）
-    [string]$TargetDir = ''
+    [string]$TargetDir = '',
+    # Output exe name without extension. formal_2 (default) replaces the live
+    # app; any other name (e.g. formal_3) is built side by side and formal_2
+    # is left running, so a new build can be tried before taking over.
+    [string]$TargetName = 'formal_2'
 )
 
 # One-off deploy: fmt + unit tests + release build, then replace formal_2.exe
@@ -46,7 +50,7 @@ Write-Output 'TEST_OK'
 if ($LASTEXITCODE -ne 0) { Write-Output 'BUILD_FAIL'; exit 1 }
 Write-Output 'BUILD_OK'
 
-$old = Get-Process -Name 'formal_2' -ErrorAction SilentlyContinue
+$old = Get-Process -Name $TargetName -ErrorAction SilentlyContinue
 if ($old) {
     $old | Stop-Process -Force
     Start-Sleep -Milliseconds 800
@@ -54,9 +58,12 @@ if ($old) {
 }
 
 $built = Join-Path $CargoTargetDir 'release\retro-messenger.exe'
-Copy-Item -LiteralPath $built -Destination (Join-Path $ProjectRoot 'formal_2.exe') -Force
-Copy-Item -LiteralPath $built -Destination (Join-Path $ProjectRoot 'retro-messenger.exe') -Force
+$target = Join-Path $ProjectRoot ($TargetName + '.exe')
+Copy-Item -LiteralPath $built -Destination $target -Force
+if ($TargetName -eq 'formal_2') {
+    Copy-Item -LiteralPath $built -Destination (Join-Path $ProjectRoot 'retro-messenger.exe') -Force
+}
 Write-Output 'COPY_OK'
 
-Start-Process -FilePath (Join-Path $ProjectRoot 'formal_2.exe') -WorkingDirectory $ProjectRoot
-Write-Output 'ALL_DONE formal_2 deployed and launched'
+Start-Process -FilePath $target -WorkingDirectory $ProjectRoot
+Write-Output "ALL_DONE $TargetName deployed and launched"

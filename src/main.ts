@@ -6,6 +6,7 @@ import "./styles.css";
 import "@xterm/xterm/css/xterm.css";
 import { backend, type ProjectStore } from "./backend";
 import { initNotesPane, loadNotesForContact } from "./notes";
+import { prefetchTokenUsage, renderTokenUsagePane, setTokenUsageAutoRefresh } from "./token-usage";
 import {
   PROJECT_STORE_CHANGED_EVENT, projectDirectories, projectFolders,
   parseProjectDirectoriesValue, parseProjectFoldersValue, serializeProjectStoreData,
@@ -16,7 +17,6 @@ import {
 } from "./project-store";
 import {
   type Contact,
-  type Message,
   type Presence,
   type ProjectDirectory,
   type ProjectFolder,
@@ -24,11 +24,6 @@ import {
 } from "./types";
 
 import selfAvatar from "./assets/avatars/self.png";
-import acheAvatar from "./assets/avatars/ache.png";
-import linxiaAvatar from "./assets/avatars/linxia.png";
-import mayuAvatar from "./assets/avatars/mayu.png";
-import serviceAvatar from "./assets/avatars/service.png";
-import oldfriendAvatar from "./assets/avatars/oldfriend.png";
 import terminalAvatar from "./assets/avatars/terminal.png";
 
 import { icon, query, refreshIcons, showToast } from "./ui";
@@ -58,16 +53,7 @@ if (!appRoot) throw new Error("Missing #app root");
 
 const avatars: Record<string, string> = {
   self: selfAvatar,
-  ache: acheAvatar,
-  rain: acheAvatar,
-  linxia: linxiaAvatar,
-  "paper-plane": linxiaAvatar,
-  mayu: mayuAvatar,
-  sunset: mayuAvatar,
-  service: serviceAvatar,
   terminal: terminalAvatar,
-  oldfriend: oldfriendAvatar,
-  night: oldfriendAvatar,
 };
 
 const presenceText: Record<Presence, string> = {
@@ -89,12 +75,9 @@ type ResizeDirection =
   | "NorthWest";
 
 
-let messages: Message[] = [];
 let activeTab: RosterTab = "friends";
 let filterText = "";
-let typingContactId: string | null = null;
 let soundEnabled = true;
-let shouldStickToBottom = true;
 let messageInputComposing = false;
 let messageCompositionResetTimer: number | null = null;
 let lastWindowMaximized: boolean | null = null;
@@ -104,7 +87,6 @@ let renamingProjectId: string | null = null;
 let editingProjectDirectoryId: string | null = null;
 let pendingProjectDirectoryId: string | null = null;
 let pendingProjectRemovalId: string | null = null;
-let contactSelectionSequence = 0;
 const ZOOM_STORAGE_KEY = "ociq.ui.zoom";
 const ROSTER_COLLAPSED_STORAGE_KEY = "ociq.ui.roster-collapsed";
 const AVATAR_STORAGE_KEY = "ociq.profile.avatar";
@@ -113,7 +95,6 @@ let currentZoom = readStoredZoom();
 let rosterCollapsed = readStoredRosterCollapsed();
 let customAvatar = readStoredAvatar();
 let pendingAvatar: string | null = customAvatar;
-const pendingReplies = new Set<string>();
 const collapsedGroups = new Set<string>();
 const messageDrafts = new Map<string, string>();
 
@@ -291,7 +272,7 @@ appRoot.innerHTML = `
 
         <div class="roster-tools">
           <button class="tool-button" id="new-message" title="新建消息" aria-label="新建消息">${icon("MailPlus", 15)}</button>
-          <button class="tool-button" id="show-recent" title="最近联系人" aria-label="最近联系人">${icon("Clock3", 15)}</button>
+          <button class="tool-button" id="show-recent" title="Token 消耗" aria-label="Token 消耗">${icon("Clock3", 15)}</button>
           <span class="tool-separator"></span>
           <button class="tool-button" id="sound-toggle" title="关闭声音" aria-label="关闭声音">${icon("Volume2", 15)}</button>
           <button class="tool-button" id="settings-button" title="设置状态" aria-label="设置状态">${icon("Settings", 15)}</button>
@@ -315,10 +296,12 @@ appRoot.innerHTML = `
               <span class="terminal-badge" id="terminal-badge" hidden>${icon("Terminal", 12)}<span>WSL SHELL</span></span>
             </div>
             <div class="chat-account" id="chat-account">OICQ: --</div>
-            <div class="chat-signature" id="chat-signature"></div>
+            <div class="chat-signature-row">
+              <div class="chat-signature" id="chat-signature"></div>
+            </div>
           </div>
           <div class="avatar-frame chat-avatar">
-            <img id="chat-avatar" src="${serviceAvatar}" alt="联系人头像" draggable="false" />
+            <img id="chat-avatar" src="${terminalAvatar}" alt="联系人头像" draggable="false" />
             <span class="presence-dot offline" id="chat-presence-dot"></span>
           </div>
         </header>
@@ -334,6 +317,7 @@ appRoot.innerHTML = `
           <button class="tool-button terminal-only-control" id="terminal-rename" title="重命名终端" aria-label="重命名终端">${icon("Pencil", 15)}</button>
           <button class="tool-button terminal-only-control" id="terminal-clear" title="清屏" aria-label="清屏">${icon("Eraser", 15)}</button>
           <button class="tool-button terminal-only-control" id="terminal-restart" title="重启终端" aria-label="重启终端">${icon("RefreshCw", 15)}</button>
+          <button class="tool-button terminal-only-control" id="terminal-scroll-bottom" title="回到最新输出（滚到底部）" aria-label="回到最新输出">${icon("ArrowDownToLine", 15)}</button>
           <button class="tool-button terminal-only-control" id="terminal-split-left-right" title="左右分屏（新建终端）" aria-label="左右分屏，新建终端">${icon("Columns2", 15)}</button>
           <button class="tool-button terminal-only-control" id="terminal-split-top-bottom" title="上下分屏（新建终端）" aria-label="上下分屏，新建终端">${icon("Rows2", 15)}</button>
           <span class="actionbar-caption" id="conversation-caption">即时消息</span>
@@ -390,7 +374,7 @@ appRoot.innerHTML = `
     </div>
 
     <footer class="status-bar">
-      <div class="status-pane connection"><span class="connection-lamp"></span><span id="connection-status">正在连接消息服务器...</span></div>
+      <div class="status-pane connection"><span class="connection-lamp"></span><span id="connection-status">正在启动 WSL 终端...</span></div>
       <div class="status-pane typing" id="typing-status">就绪</div>
       <div class="status-pane clock" id="status-clock">--:--</div>
     </footer>
@@ -585,7 +569,7 @@ function getActiveContact(): Contact {
 
 function avatarFor(contact: Contact): string {
   if (contact.avatarSeed === "self") return selfAvatarSource();
-  return avatars[contact.avatarSeed] ?? serviceAvatar;
+  return avatars[contact.avatarSeed] ?? terminalAvatar;
 }
 
 function formatTime(timestamp: number, seconds = false): string {
@@ -682,10 +666,7 @@ function updateAvatarUi(): void {
   query<HTMLImageElement>("#self-avatar").src = source;
   query<HTMLImageElement>("#title-avatar").src = source;
   query<HTMLImageElement>("#about-avatar").src = source;
-  if (state.snapshot) {
-    renderContacts();
-    if (state.snapshot.activeContactId === state.snapshot.currentUser.id) renderChatHeader();
-  }
+  if (state.snapshot) renderContacts();
 }
 
 function openAvatarDialog(): void {
@@ -775,18 +756,13 @@ function filteredContacts(): Contact[] {
   if (activeTab === "groups") return [];
 
   const normalized = filterText.trim().toLocaleLowerCase();
-  const filtered = state.snapshot.contacts.filter((contact) => {
+  return state.snapshot.contacts.filter((contact) => {
     if (isProjectContact(contact.id)) return false;
     if (!normalized) return true;
     return `${contact.displayName} ${contact.account} ${contact.statusMessage}`
       .toLocaleLowerCase()
       .includes(normalized);
   });
-
-  if (activeTab === "recent") {
-    return [...filtered].sort((left, right) => right.lastMessageAt - left.lastMessageAt);
-  }
-  return filtered;
 }
 
 function contactRow(contact: Contact): HTMLButtonElement {
@@ -1010,6 +986,11 @@ function renderContacts(): void {
     refreshIcons();
     return;
   }
+  if (activeTab === "recent") {
+    // 「最近」现在是 token 消耗面板（像素风），不再列联系人
+    renderTokenUsagePane(contactList);
+    return;
+  }
   const contacts = filteredContacts();
 
   if (contacts.length === 0) {
@@ -1017,11 +998,6 @@ function renderContacts(): void {
     empty.className = "empty-roster";
     empty.textContent = "没有找到联系人";
     contactList.append(empty);
-    return;
-  }
-
-  if (activeTab === "recent") {
-    contacts.forEach((contact) => contactList.append(contactRow(contact)));
     return;
   }
 
@@ -1069,167 +1045,65 @@ function renderContacts(): void {
 }
 
 function renderChatHeader(): void {
+  // 联系人只有两种：WSL 终端、项目文件夹（也是终端）。都是终端模式。
   const contact = getActiveContact();
-  const terminalMode = isTerminalContact(contact.id);
   const projectFolder = projectFolderForContact(contact.id);
   loadNotesForContact(contact.id);
-  chatPane.classList.toggle("terminal-mode", terminalMode);
-  terminalHost.hidden = !terminalMode;
-  transcript.hidden = terminalMode;
+  chatPane.classList.add("terminal-mode");
+  terminalHost.hidden = false;
+  transcript.hidden = true;
   query("#chat-contact-name").textContent = contact.displayName;
-  query("#chat-presence").textContent = projectFolder
-    ? "[项目]"
-    : terminalMode
-      ? "[WSL]"
-      : `[${presenceText[contact.presence]}]`;
+  query("#chat-presence").textContent = projectFolder ? "[项目]" : "[WSL]";
   query("#chat-account").textContent = contact.account;
   query("#chat-signature").textContent = projectFolder
     ? "项目文件夹 · WSL 终端从此目录启动"
-    : terminalMode
-      ? "WSL2 默认发行版 · 支持 ANSI、交互程序与 Codex 流式输出"
-      : contact.statusMessage;
-  query("#conversation-caption").textContent = projectFolder
-    ? "项目终端会话"
-    : terminalMode
-      ? "WSL 终端会话"
-      : `正在与 ${contact.displayName} 交谈`;
-  query<HTMLElement>("#terminal-badge").hidden = !terminalMode;
+    : "WSL2 默认发行版 · 支持 ANSI、交互程序与 Codex 流式输出";
+  query("#conversation-caption").textContent = projectFolder ? "项目终端会话" : "WSL 终端会话";
+  query<HTMLElement>("#terminal-badge").hidden = false;
   query("#terminal-badge span").textContent = projectFolder ? "PROJECT SHELL" : "WSL SHELL";
   document.querySelectorAll<HTMLElement>(".terminal-only-control").forEach((control) => {
-    control.hidden = !terminalMode;
+    control.hidden = false;
   });
-  query<HTMLElement>("#terminal-rename").hidden = !terminalMode || Boolean(projectFolder);
-  query(".format-hint").textContent = terminalMode ? "UTF-8 WSL 输入" : "纯文本";
-  query("#send-button span").textContent = terminalMode ? "输入(T)" : "发送(S)";
-  messageInput.placeholder = terminalMode
-    ? "输入 Linux 命令或中文内容，Enter 发送到 WSL"
-    : "";
-  messageInput.setAttribute("aria-label", terminalMode ? "终端中文输入对话框" : "输入消息");
-  transcript.setAttribute("aria-label", terminalMode ? "终端输出" : "聊天记录");
+  query<HTMLElement>("#terminal-rename").hidden = Boolean(projectFolder);
+  query(".format-hint").textContent = "UTF-8 WSL 输入";
+  query("#send-button span").textContent = "输入(T)";
+  messageInput.placeholder = "输入 Linux 命令或中文内容，Enter 发送到 WSL";
+  messageInput.setAttribute("aria-label", "终端中文输入对话框");
+  transcript.setAttribute("aria-label", "终端输出");
   const avatar = query<HTMLImageElement>("#chat-avatar");
   avatar.src = avatarFor(contact);
   avatar.alt = `${contact.displayName}的头像`;
   query("#chat-presence-dot").className = `presence-dot ${contact.presence}`;
   updateSendState();
-  if (terminalMode) {
-    ensureTerminal();
-  }
-}
-
-function appendMessageGroup(container: HTMLElement, message: Message): HTMLElement {
-  const group = document.createElement("section");
-  group.className = `message-group ${message.outgoing ? "outgoing" : "incoming"}`;
-  group.dataset.senderId = message.senderId;
-  group.dataset.sentAt = String(message.sentAt);
-  const meta = document.createElement("div");
-  meta.className = "message-meta";
-  const sender = document.createElement("strong");
-  sender.textContent = message.senderName;
-  const time = document.createElement("time");
-  time.dateTime = new Date(message.sentAt).toISOString();
-  time.textContent = formatTime(message.sentAt, true);
-  meta.append(sender, time);
-  group.append(meta);
-  appendMessageBody(group, message.text);
-  container.append(group);
-  return group;
-}
-
-function appendMessageBody(group: HTMLElement, text: string): void {
-  const body = document.createElement("p");
-  body.className = "message-body";
-  body.textContent = text;
-  group.append(body);
-}
-
-function renderMessages(forceBottom = false): void {
-  if (isTerminalContact()) {
-    ensureTerminal();
-    return;
-  }
-  const wasAtBottom =
-    transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 28;
-  transcript.replaceChildren();
-
-  const dateSeparator = document.createElement("div");
-  dateSeparator.className = "date-separator";
-  dateSeparator.innerHTML = isTerminalContact()
-    ? "<span>WSL TERMINAL</span>"
-    : "<span>今天</span>";
-  transcript.append(dateSeparator);
-
-  let currentGroup: HTMLElement | null = null;
-  let previous: Message | null = null;
-  messages.forEach((message) => {
-    const sameGroup =
-      previous !== null &&
-      previous.senderId === message.senderId &&
-      message.sentAt - previous.sentAt < 5 * 60_000;
-    if (sameGroup && currentGroup) appendMessageBody(currentGroup, message.text);
-    else currentGroup = appendMessageGroup(transcript, message);
-    previous = message;
-  });
-
-  if (messages.length === 0) {
-    const empty = document.createElement("div");
-    empty.className = "empty-conversation";
-    empty.textContent = "还没有聊天记录。现在发一条消息吧。";
-    transcript.append(empty);
-  }
-
-  requestAnimationFrame(() => {
-    if (forceBottom || wasAtBottom || shouldStickToBottom) {
-      transcript.scrollTop = transcript.scrollHeight;
-      shouldStickToBottom = true;
-    }
-  });
+  ensureTerminal();
 }
 
 function updateTypingStatus(): void {
   const status = query("#typing-status");
-  if (isTerminalContact()) {
-    const workspace = terminalWorkspace();
-    const pane = activeTerminalPane(workspace);
-    const contactName = getActiveContact().displayName;
-    const label = pane
-      ? workspace && workspace.panes.size > 1
-        ? `${contactName} · 窗格 ${terminalPanePosition(pane.id, workspace)}/${workspace.panes.size}`
-        : contactName
-      : contactName;
-    status.textContent = pane?.state === "connected"
-      ? `${label} · WSL PTY 已连接`
-      : `${label} · 未连接`;
-    status.classList.add("terminal-active");
-    status.classList.remove("active");
-  } else if (typingContactId === state.snapshot.activeContactId) {
-    status.textContent = `${getActiveContact().displayName} 正在输入...`;
-    status.classList.add("active");
-    status.classList.remove("terminal-active");
-  } else {
-    status.textContent = "就绪";
-    status.classList.remove("active");
-    status.classList.remove("terminal-active");
-  }
+  const workspace = terminalWorkspace();
+  const pane = activeTerminalPane(workspace);
+  const contactName = getActiveContact().displayName;
+  const label = pane && workspace && workspace.panes.size > 1
+    ? `${contactName} · 窗格 ${terminalPanePosition(pane.id, workspace)}/${workspace.panes.size}`
+    : contactName;
+  status.textContent = pane?.state === "connected"
+    ? `${label} · WSL PTY 已连接`
+    : `${label} · 未连接`;
+  status.classList.add("terminal-active");
+  status.classList.remove("active");
 }
 
 function updateSendState(): void {
   const hasText = messageInput.value.trim().length > 0;
-  if (isTerminalContact()) {
-    const workspace = terminalWorkspace();
-    const pane = activeTerminalPane(workspace);
-    const paneLabel = pane && workspace && workspace.panes.size > 1
-      ? ` · 发送到窗格 ${terminalPanePosition(pane.id, workspace)}`
-      : "";
-    sendButton.disabled = !hasText;
-    query("#send-tip").textContent = hasText
-      ? `${messageInput.value.length}/2000 · 中文输入法可用${paneLabel} · Enter 输入`
-      : `中文输入法可用${paneLabel} · Enter 输入，Shift+Enter 换行`;
-    return;
-  }
+  const workspace = terminalWorkspace();
+  const pane = activeTerminalPane(workspace);
+  const paneLabel = pane && workspace && workspace.panes.size > 1
+    ? ` · 发送到窗格 ${terminalPanePosition(pane.id, workspace)}`
+    : "";
   sendButton.disabled = !hasText;
   query("#send-tip").textContent = hasText
-    ? `${messageInput.value.length}/2000  ·  Enter 发送`
-    : "Enter 发送，Shift+Enter 换行";
+    ? `${messageInput.value.length}/2000 · 中文输入法可用${paneLabel} · Enter 输入`
+    : `中文输入法可用${paneLabel} · Enter 输入，Shift+Enter 换行`;
 }
 
 function replaceContact(updated: Contact): void {
@@ -1355,7 +1229,6 @@ function closeProjectFolderDialog(restoreFocus = true): void {
 }
 
 async function selectProjectFolder(projectId: string): Promise<void> {
-  const selectionSequence = ++contactSelectionSequence;
   const folder = projectFolders.find((item) => item.id === projectId);
   if (!folder) {
     showToast("项目文件夹记录不存在");
@@ -1365,7 +1238,7 @@ async function selectProjectFolder(projectId: string): Promise<void> {
   if (!state.snapshot.contacts.some((contact) => contact.id === contactId)) {
     state.snapshot.contacts.push(projectFolderContact(folder));
   }
-  await selectContact(contactId, selectionSequence);
+  selectContact(contactId);
 }
 
 async function openProjectFolderInOneCommander(folder: ProjectFolder): Promise<void> {
@@ -1659,15 +1532,9 @@ async function addTerminalContact(): Promise<void> {
   }
 }
 
-async function selectContact(
-  contactId: string,
-  selectionSequence = ++contactSelectionSequence,
-): Promise<void> {
-  if (selectionSequence !== contactSelectionSequence) return;
+function selectContact(contactId: string): void {
   if (contactId === state.snapshot.activeContactId && shell.classList.contains("show-chat")) {
-    if (isTerminalContact(contactId)) {
-      ensureTerminal();
-    }
+    ensureTerminal();
     return;
   }
   messageDrafts.set(state.snapshot.activeContactId, messageInput.value);
@@ -1677,69 +1544,8 @@ async function selectContact(
   shell.classList.add("show-chat");
   renderContacts();
   renderChatHeader();
-  if (isProjectContact(contactId)) {
-    messages = [];
-    renderMessages(true);
-    updateTerminalConnectionStatus();
-    activeTerminalPane()?.terminal.focus();
-    return;
-  }
-  query("#connection-status").textContent = "正在读取聊天记录...";
-  try {
-    const [conversation, contact] = await Promise.all([
-      backend.getConversation(contactId),
-      backend.markRead(contactId),
-    ]);
-    if (selectionSequence !== contactSelectionSequence) return;
-    messages = conversation;
-    replaceContact(contact);
-    renderContacts();
-    renderMessages(true);
-    if (isTerminalContact(contactId)) {
-      updateTerminalConnectionStatus();
-      activeTerminalPane()?.terminal.focus();
-    } else {
-      query("#connection-status").textContent = "已连接到消息服务器";
-      messageInput.focus();
-    }
-  } catch (error) {
-    if (selectionSequence === contactSelectionSequence) {
-      showToast(error instanceof Error ? error.message : "读取会话失败");
-    }
-  }
-  if (selectionSequence === contactSelectionSequence) updateTypingStatus();
-}
-
-async function scheduleReply(contactId: string): Promise<void> {
-  if (pendingReplies.has(contactId)) return;
-  pendingReplies.add(contactId);
-  typingContactId = contactId;
-  updateTypingStatus();
-  const delay = 720 + (contactId.length % 5) * 110;
-  await new Promise((resolve) => window.setTimeout(resolve, delay));
-
-  try {
-    const reply = await backend.generateReply(contactId);
-    const contact = state.snapshot.contacts.find((item) => item.id === contactId);
-    if (contact) {
-      contact.lastMessage = reply.text;
-      contact.lastMessageAt = reply.sentAt;
-      if (contactId !== state.snapshot.activeContactId) contact.unreadCount += 1;
-    }
-    if (contactId === state.snapshot.activeContactId) {
-      messages.push(reply);
-      renderMessages();
-    }
-    renderContacts();
-    if (soundEnabled) shell.classList.add("message-flash");
-    window.setTimeout(() => shell.classList.remove("message-flash"), 480);
-  } catch (error) {
-    showToast(error instanceof Error ? error.message : "自动回复失败");
-  } finally {
-    pendingReplies.delete(contactId);
-    if (typingContactId === contactId) typingContactId = null;
-    updateTypingStatus();
-  }
+  updateTerminalConnectionStatus();
+  activeTerminalPane()?.terminal.focus();
 }
 
 function terminalSubmissionBytes(value: string, pane: TerminalPaneRuntime): Uint8Array {
@@ -1753,43 +1559,26 @@ function terminalSubmissionBytes(value: string, pane: TerminalPaneRuntime): Uint
 
 async function sendCurrentMessage(overrideText?: string): Promise<void> {
   const contactId = state.snapshot.activeContactId;
-  const rawText = overrideText ?? messageInput.value;
-  const text = isTerminalContact(contactId) ? rawText : rawText.trim();
+  const text = overrideText ?? messageInput.value;
   if (!text.trim()) return;
   sendButton.disabled = true;
   try {
-    if (isTerminalContact(contactId)) {
-      // Keep the standard textarea focused so the platform IME context stays alive.
-      const pane = ensureTerminal(false);
-      if (!pane) throw new Error("没有可用的终端窗格");
-      if (isTauriRuntime()) {
-        if (!pane.sessionId) await openTerminalPane(pane);
-        if (!pane.sessionId) throw new Error("终端尚未连接，请点击重启终端");
-        queuePanePtyWrite(pane, terminalSubmissionBytes(text, pane));
-      } else {
-        handlePreviewTerminalInput(pane, `${text}\r`);
-      }
-      messageInput.value = "";
-      messageDrafts.delete(contactId);
-      updateSendState();
-      messageInput.focus();
-      return;
+    // Keep the standard textarea focused so the platform IME context stays alive.
+    const pane = ensureTerminal(false);
+    if (!pane) throw new Error("没有可用的终端窗格");
+    if (isTauriRuntime()) {
+      if (!pane.sessionId) await openTerminalPane(pane);
+      if (!pane.sessionId) throw new Error("终端尚未连接，请点击重启终端");
+      queuePanePtyWrite(pane, terminalSubmissionBytes(text, pane));
+    } else {
+      handlePreviewTerminalInput(pane, `${text}\r`);
     }
-
-    const sent = await backend.sendMessage(contactId, text);
-    messages.push(sent);
-    const contact = getActiveContact();
-    contact.lastMessage = sent.text;
-    contact.lastMessageAt = sent.sentAt;
     messageInput.value = "";
     messageDrafts.delete(contactId);
     updateSendState();
-    renderContacts();
-    renderMessages(true);
     messageInput.focus();
-    void scheduleReply(contactId);
   } catch (error) {
-    showToast(error instanceof Error ? error.message : "消息发送失败");
+    showToast(error instanceof Error ? error.message : "终端输入发送失败");
     updateSendState();
   }
 }
@@ -1804,9 +1593,13 @@ function setTab(tab: RosterTab): void {
   });
   const search = query<HTMLInputElement>("#contact-search");
   const projectMode = tab === "groups";
-  search.placeholder = projectMode ? "查找项目文件夹" : "查找联系人";
+  const tokenMode = tab === "recent";
+  search.placeholder = projectMode ? "查找项目文件夹" : tokenMode ? "Token 消耗面板" : "查找联系人";
   search.setAttribute("aria-label", search.placeholder);
-  query<HTMLButtonElement>("#add-contact").hidden = projectMode;
+  search.disabled = tokenMode;
+  query<HTMLButtonElement>("#add-contact").hidden = projectMode || tokenMode;
+  // 面板只在「最近」显示期间自动刷新，切走就停
+  setTokenUsageAutoRefresh(tokenMode);
   renderContacts();
 }
 
@@ -1963,12 +1756,11 @@ function closeAbout(): void {
   aboutDialog.hidden = true;
 }
 
-async function sendNudge(): Promise<void> {
+function sendNudge(): void {
   shell.classList.remove("window-nudge");
   void shell.offsetWidth;
   shell.classList.add("window-nudge");
   window.setTimeout(() => shell.classList.remove("window-nudge"), 460);
-  await sendCurrentMessage("[窗口抖动]");
 }
 
 async function syncWindowState(): Promise<void> {
@@ -2125,23 +1917,17 @@ function bindEvents(): void {
   });
   sendButton.addEventListener("click", () => void sendCurrentMessage());
   query("#send-options").addEventListener("click", (event) => {
-    const action = isTerminalContact() ? "输入终端" : "发送";
     showPopup(event.currentTarget as HTMLElement, [
-      { label: `按 Enter ${action}`, action: () => messageInput.focus() },
-      { label: `按 Ctrl+Enter ${action}`, disabled: true },
+      { label: "按 Enter 输入终端", action: () => messageInput.focus() },
+      { label: "按 Ctrl+Enter 输入终端", disabled: true },
     ]);
   });
   query("#emoji-button").addEventListener("click", () => insertAtCursor(" :-) "));
   query("#nudge-button").addEventListener("click", () => void sendNudge());
   query("#history-button").addEventListener("click", () => {
-    if (isTerminalContact()) {
-      const pane = activeTerminalPane();
-      pane?.terminal.scrollToBottom();
-      pane?.terminal.focus();
-    } else {
-      transcript.scrollTo({ top: 0, behavior: "smooth" });
-      showToast("已定位到今天的第一条记录");
-    }
+    const pane = activeTerminalPane();
+    pane?.terminal.scrollToBottom();
+    pane?.terminal.focus();
   });
   query("#terminal-rename").addEventListener("click", () => openRenameTerminal());
   query("#terminal-clear").addEventListener("click", () => {
@@ -2150,6 +1936,13 @@ function bindEvents(): void {
     pane?.terminal.focus();
   });
   query("#terminal-restart").addEventListener("click", () => void restartTerminal());
+  // 终端工具栏的「回底」：往上翻了之后一键回到最新输出
+  query("#terminal-scroll-bottom").addEventListener("click", () => {
+    const pane = activeTerminalPane();
+    if (!pane) return;
+    pane.terminal.scrollToBottom();
+    pane.terminal.focus();
+  });
   query("#terminal-split-left-right").addEventListener("click", () => {
     void splitActiveTerminal("left-right");
   });
@@ -2159,9 +1952,6 @@ function bindEvents(): void {
   query("#invite-contact").addEventListener("click", () => showToast("当前会话仅支持双人聊天"));
   query("#mobile-back").addEventListener("click", () => shell.classList.remove("show-chat"));
 
-  transcript.addEventListener("scroll", () => {
-    shouldStickToBottom = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 28;
-  });
   contactList.addEventListener("keydown", (event) => {
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
     const rows = [...contactList.querySelectorAll<HTMLButtonElement>(
@@ -2189,8 +1979,8 @@ function bindEvents(): void {
         ],
         view: [
           { label: "好友列表", action: () => setTab("friends") },
-          { label: "最近联系人", action: () => setTab("recent") },
-          { label: "聊天记录", action: () => transcript.scrollTo({ top: 0 }) },
+          { label: "Token 消耗（最近）", action: () => setTab("recent") },
+          { label: "聊天记录", action: () => activeTerminalPane()?.terminal.scrollToBottom() },
           { separator: true, label: "" },
           { label: `放大页面 (${Math.round(currentZoom * 100)}%)`, action: () => changePageZoom(1), disabled: currentZoom === ZOOM_LEVELS.at(-1) },
           { label: "恢复原始大小 (100%)", action: () => void applyPageZoom(1), disabled: currentZoom === 1 },
@@ -2381,25 +2171,19 @@ async function start(): Promise<void> {
     state.snapshot = await backend.bootstrap();
     await initProjectStore();
     syncProjectFolderContacts();
-    messages = state.snapshot.messages.filter(
-      (message) => message.contactId === state.snapshot.activeContactId,
-    );
     updateProfile();
     renderContacts();
     renderChatHeader();
-    renderMessages(true);
-    query("#connection-status").textContent = "已连接到消息服务器";
     updateTypingStatus();
     updateSendState();
     refreshIcons();
-    if (isTerminalContact()) activeTerminalPane()?.terminal.focus();
-    else messageInput.focus();
+    activeTerminalPane()?.terminal.focus();
   } catch (error) {
     query("#connection-status").textContent = "连接失败";
     showToast(error instanceof Error ? error.message : "应用初始化失败");
   }
+  // 「最近」面板的数据后台先采一次（要跑几秒），等点开时基本已就绪
+  prefetchTokenUsage();
 }
-
-
 
 void start();

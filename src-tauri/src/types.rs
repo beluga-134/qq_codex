@@ -1,14 +1,10 @@
-//! 对外序列化数据类型（联系人/消息快照、项目文件夹、PTY 结果）与全局常量。
+//! 对外序列化数据类型（联系人快照、项目文件夹、PTY 结果）与全局常量。
 
 use serde::{Deserialize, Serialize};
 
 pub(crate) const SELF_ID: &str = "me";
 
 pub(crate) const TERMINAL_ID: &str = "terminal";
-
-pub(crate) const MAX_MESSAGE_CHARS: usize = 2_000;
-
-pub(crate) const MAX_TERMINAL_OUTPUT_CHARS: usize = 12_000;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -27,34 +23,10 @@ pub struct Contact {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub struct Message {
-    pub id: u64,
-    pub contact_id: String,
-    pub sender_id: String,
-    pub sender_name: String,
-    pub text: String,
-    pub sent_at: u64,
-    pub outgoing: bool,
-    pub read: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
 pub struct AppSnapshot {
     pub current_user: Contact,
     pub contacts: Vec<Contact>,
-    pub messages: Vec<Message>,
     pub active_contact_id: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct TerminalExecution {
-    pub command_message: Message,
-    pub output_message: Message,
-    pub cwd: String,
-    pub exit_code: Option<i32>,
-    pub success: bool,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]

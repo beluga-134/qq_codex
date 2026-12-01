@@ -1,6 +1,6 @@
 # OICQ 2003 Desktop
 
-一个使用 Rust + Tauri 2 重写的复古即时通讯桌面应用。界面以 OICQ 为主体，融合 MSN 的联系人信息区和 Windows XP 的窗口控件；聊天联系人中包含一个通过 `portable-pty` + xterm.js 连接 Windows `wsl.exe` 默认发行版的完整 Linux 终端。
+一个使用 Rust + Tauri 2 重写的复古即时通讯风格桌面应用。界面以 OICQ 为主体，融合 MSN 的联系人信息区和 Windows XP 的窗口控件；「好友」就是 WSL 终端（`portable-pty` + xterm.js 连接 Windows `wsl.exe` 默认发行版），「群组」是项目文件夹（每个点开就是一个从该项目目录启动的终端）。没有聊天功能，也不带假联系人。
 
 ## Windows 原生运行
 
@@ -41,13 +41,17 @@ REM 构建前端并执行 Rust 测试、检查
 .\scripts\check.cmd
 ```
 
-浏览器预览地址为 `http://127.0.0.1:1420/`。桌面版的聊天状态由 Rust 管理；浏览器预览使用行为一致的内存后端，但不会启动 `wsl.exe` 或执行真实系统命令。
+浏览器预览地址为 `http://127.0.0.1:1420/`。桌面版的联系人状态由 Rust 管理；浏览器预览使用内存里的假数据（`src/preview-mock.ts`），不会启动 `wsl.exe` 或执行真实系统命令。
+
+### 卡死排查
+
+窗口"未响应"时先别关：双击 `scripts\hang-report.cmd`。它用调试器（便携版，在 `E:\qq_codex\.tooling\windows\windbg\`：`cdb.exe` 是命令行版，`windbg.exe` 是图形版）把 formal_2 每条活此刻停在哪个函数抓下来，存成 `logs\hang-report-时间.txt` 并自动打开。抓的时候只读不动程序，qqcodex 原样留在那儿。报告抬头写着负责界面的线程编号，到下面找 `Id: xxxx.yyyy` 相同的那段，它停在哪窗口就卡在哪；每个 `#` 段是一条活的调用栈，从上往下是从里到外；`formal_2!` 开头、名字里带 `retro_messenger_lib` 的是本程序自己的代码。
 
 选择“终端”后，Windows GUI 会通过 `wsl.exe` 启动默认发行版的持久 Linux shell。`cd`、环境变量、ANSI、方向键、Tab、Ctrl+C 和交互程序会保留在同一个 PTY 中。直接输入 `codex` 会使用 WSL 发行版内已有的 Codex、`HOME`、登录状态和网络配置，不需要也不应安装 Windows 版 Codex。
 
 窗口使用无边框原生拖动与缩放：小窗口可拖动顶部，最大化后双击顶部还原。消息输入框和终端命令输入框使用 Windows 原生中文输入法组合事件，并以 UTF-8 把确认后的文本发送到 WSL，候选词确认时不会误触发送。
 
-左侧好友/项目功能区可通过分隔线上的折叠按钮或 Ctrl+B 折叠为窄条，折叠状态会保存在本地，为右侧聊天窗口与 WSL 终端腾出空间。
+左侧好友/项目功能区可通过分隔线上的折叠按钮或 Ctrl+B 折叠为窄条，折叠状态会保存在本地，为右侧 WSL 终端腾出空间。
 
 在项目终端里运行 codex、Claude Code 或 pi 等 AI CLI 时，左侧对应的项目文件夹会显示实时状态：整行填充浅色底色并随状态脉动——黄色呼吸表示 AI 正在工作，红色闪烁表示等待审批，绿色短暂常亮表示已完成；行首竖条与文件夹角标同步显示同色。检测基于终端输出启发式，匹配失败时静默降级，不影响终端本身。
 
@@ -62,6 +66,28 @@ REM 构建前端并执行 Rust 测试、检查
   `default` 兜底，值为 `{ "exe": "程序路径", "args": ["{path}"] }`（`exe` 支持相对本 exe
   目录的相对路径，`{path}` 替换为文件宿主路径，WSL 路径自动映射 UNC）；
   未命中配置时回落系统默认关联程序；文件每次点击时现读，保存即生效。
+- `token-usage.json`：「最近」栏目 token 面板的采样台账（OPENLUX 接口只给累计消费，
+  今日消费靠两次采样相减；里面还存着上一次的完整结果，面板一打开先亮它），删了就从下一次采样重新记。
+- `token-usage-cache.json`：会话日志按文件的汇总缓存 + openlux 价目表缓存（6 小时一换），
+  有了它采集从七八秒降到两秒左右；删了只是慢一次。
+
+## 「最近」栏目 = token 消耗面板（像素风）
+
+左侧「最近」不再列最近联系人，改成一块深底像素风面板：顶部今日 token 总量与
+OPENLUX / 官方 KEY 占比；OPENLUX 卡（今日/累计消费，美元按 6.8 折人民币，按模型 token）；
+官方 KEY 卡（智谱 GLM 的 5h 窗口/本月配额与重置时间、Kimi 余额、DeepSeek 余额）；近 7 天柱状图；
+每 5 分钟自动刷新，也可手动点「刷新」。
+
+- 数据来源：OPENLUX 走 `api.openlux.ai/v1/dashboard/billing/usage`（只认 key；返回的 `total_usage` 单位是**美分**，
+  已含真实分组倍率）；官 key 各走各的官方接口——智谱 `open.bigmodel.cn/api/monitor/usage/quota/limit`、
+  Kimi `api.moonshot.cn/v1/users/me/balance`、DeepSeek `api.deepseek.com/user/balance`。key 从 WSL 里 pi 的
+  `~/.pi/agent/models.json` 与 `auth.json` 读，只在本机内存里过一遍，不落盘不打印。
+- 按模型的 token 数来自本地 pi 会话日志（`~/.pi/agent/sessions`，只扫近 7 天改过的文件）；OPENLUX 每个模型
+  后面跟的人民币是**估算**：token × openlux 公开价目（`/api/pricing`，$2/M × 模型倍率）× 该模型可用分组里
+  最低的分组倍率（key 在 default 自动分组，接口不告诉实际走了哪个；实测 gemini-4-carbon 走的就是最低档），悬浮可见明细。
+- 采集是一段内嵌在 Rust 里的 python3 脚本，通过 `wsl.exe` 跑（对 WSL 零写入）；
+  代码在 `src-tauri/src/token_usage.rs` 与 `src/token-usage.ts` / `src/token-usage.css`。
+- OPENLUX 的余额接口只认登录令牌，key 查不到，所以面板上显示的是累计消费而不是余额。
 
 ## 便携项目数据（project-folders.json）
 
@@ -76,8 +102,8 @@ REM 构建前端并执行 Rust 测试、检查
 
 ## 目录
 
-- `src/`：TypeScript 界面、复古主题与浏览器预览后端
-- `src-tauri/`：Rust 聊天状态、Tauri commands、WSL PTY 与 Windows 桌面配置
+- `src/`：TypeScript 界面、复古主题；`preview-mock.ts` 是浏览器预览用的假数据
+- `src-tauri/`：Rust 联系人状态、Tauri commands、WSL PTY 与 Windows 桌面配置
 - `project-folders.json`：可外部编辑的便携项目数据，与 exe 同目录，详见下节
 - `.tooling/`：项目内的 Windows Node、MinGit、Rust、Cargo 和构建工具
 - `.cache/`：npm、Cargo、Rustup 等下载与运行缓存

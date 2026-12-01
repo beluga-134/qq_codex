@@ -1,16 +1,19 @@
+//! 前端唯一 IPC 出口：所有 Tauri invoke 的类型化包装。前端任何地方不允许直接 import invoke。
+//! 浏览器预览（没有 Tauri）走的假数据在 preview-mock.ts，这里只在 `!isTauri()` 分支引用它。
 import { Channel, invoke } from "@tauri-apps/api/core";
 
 import {
-  TERMINAL_CONTACT_ID,
   type AppSnapshot,
   type Contact,
-  type Message,
   type Presence,
   type ProjectDirectory,
   type ProjectFolder,
   type ProjectFolderLocation,
-  type TerminalExecution,
 } from "./types";
+import {
+  normalizeTerminalName, previewActiveContactId, previewContacts, previewCreateTerminalContact,
+  previewTokenUsage, previewUser, resolvePreviewProjectFolder,
+} from "./preview-mock";
 
 export interface PtyExit {
   sessionId: number;
@@ -24,9 +27,6 @@ export interface PtyOpenResult {
   project: ProjectFolderLocation | null;
 }
 
-
-
-
 export type PtyData = ArrayBuffer | Uint8Array | number[];
 
 export interface ProjectStore {
@@ -34,527 +34,114 @@ export interface ProjectStore {
   folders: ProjectFolder[];
 }
 
-const now = Date.now();
+/** 「最近」栏目 token 面板：Rust token_usage_snapshot 的返回结构（见 src-tauri/src/token_usage.rs） */
+export interface UsageTotals {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  total: number;
+  calls: number;
+  /** 折多少钱（美元）：只有 OPENLUX 有，按公开价目 × 分组倍率估算；其余为 null */
+  costUsd: number | null;
+  /** 估算时按的分组倍率与分组名 */
+  costRatio: number | null;
+  costGroup: string | null;
+  /** 官方 key 逐请求按峰谷价累计；没有采用官方价目时为 null */
+  peakCny: number | null;
+  offPeakCny: number | null;
+}
 
-const mockUser: Contact = {
-  id: "me",
-  displayName: "小鲸",
-  account: "10001",
-  avatarSeed: "self",
-  presence: "online",
-  statusMessage: "今天也要保持联络",
-  group: "self",
-  unreadCount: 0,
-  lastMessage: "",
-  lastMessageAt: now,
-};
+export interface ModelUsageRow {
+  model: string;
+  usage: UsageTotals;
+  /** usage.costUsd 折成人民币，或官方 key 峰谷费用之和 */
+  costCny: number | null;
+}
 
-const mockContacts: Contact[] = [
-  {
-    id: "ache",
-    displayName: "阿澈",
-    account: "10240",
-    avatarSeed: "ache",
-    presence: "online",
-    statusMessage: "晚风吹过旧操场",
-    group: "我的好友",
-    unreadCount: 0,
-    lastMessage: "那就今晚八点，老地方见。",
-    lastMessageAt: now - 3 * 60_000,
-  },
-  {
-    id: "linxia",
-    displayName: "林夏",
-    account: "10618",
-    avatarSeed: "linxia",
-    presence: "away",
-    statusMessage: "正在离开电脑",
-    group: "我的好友",
-    unreadCount: 2,
-    lastMessage: "文件收到了吗？",
-    lastMessageAt: now - 18 * 60_000,
-  },
-  {
-    id: "mayu",
-    displayName: "马宇",
-    account: "20331",
-    avatarSeed: "mayu",
-    presence: "online",
-    statusMessage: "山那边信号不错",
-    group: "同学",
-    unreadCount: 0,
-    lastMessage: "周末去爬山？",
-    lastMessageAt: now - 42 * 60_000,
-  },
-  {
-    id: "service",
-    displayName: "OICQ 服务台",
-    account: "10000",
-    avatarSeed: "service",
-    presence: "online",
-    statusMessage: "消息服务器运行正常",
-    group: "系统联系人",
-    unreadCount: 0,
-    lastMessage: "欢迎回来，小鲸。",
-    lastMessageAt: now - 90 * 60_000,
-  },
-  {
-    id: TERMINAL_CONTACT_ID,
-    displayName: "WSL 终端",
-    account: "WSL SHELL",
-    avatarSeed: "terminal",
-    presence: "online",
-    statusMessage: "WSL2 默认发行版 · Linux shell",
-    group: "工具",
-    unreadCount: 0,
-    lastMessage: "输入 help 查看可用命令。",
-    lastMessageAt: now - 2 * 60_000,
-  },
-  {
-    id: "oldfriend",
-    displayName: "旧友 1999",
-    account: "66888",
-    avatarSeed: "oldfriend",
-    presence: "offline",
-    statusMessage: "最后上线：昨天 23:41",
-    group: "同学",
-    unreadCount: 0,
-    lastMessage: "改天再聊。",
-    lastMessageAt: now - 24 * 60 * 60_000,
-  },
-];
+export interface QuotaWindow {
+  label: string;
+  current: number;
+  limit: number;
+  remaining: number;
+  percentage: number;
+  resetAtMs: number | null;
+}
 
-const mockMessages = new Map<string, Message[]>([
-  [
-    "ache",
-    [
-      {
-        id: 1,
-        contactId: "ache",
-        senderId: "ache",
-        senderName: "阿澈",
-        text: "在吗？今晚还去老地方吗？",
-        sentAt: now - 12 * 60_000,
-        outgoing: false,
-        read: true,
-      },
-      {
-        id: 2,
-        contactId: "ache",
-        senderId: "me",
-        senderName: "小鲸",
-        text: "在。刚把 OICQ 装回来了，还是这个界面顺眼。",
-        sentAt: now - 9 * 60_000,
-        outgoing: true,
-        read: true,
-      },
-      {
-        id: 3,
-        contactId: "ache",
-        senderId: "ache",
-        senderName: "阿澈",
-        text: "那就今晚八点，老地方见。",
-        sentAt: now - 3 * 60_000,
-        outgoing: false,
-        read: true,
-      },
-    ],
-  ],
-  [
-    "linxia",
-    [
-      {
-        id: 4,
-        contactId: "linxia",
-        senderId: "linxia",
-        senderName: "林夏",
-        text: "我把照片压缩好了。",
-        sentAt: now - 21 * 60_000,
-        outgoing: false,
-        read: false,
-      },
-      {
-        id: 5,
-        contactId: "linxia",
-        senderId: "linxia",
-        senderName: "林夏",
-        text: "文件收到了吗？",
-        sentAt: now - 18 * 60_000,
-        outgoing: false,
-        read: false,
-      },
-    ],
-  ],
-  ["mayu", []],
-  [
-    "service",
-    [
-      {
-        id: 6,
-        contactId: "service",
-        senderId: "service",
-        senderName: "OICQ 服务台",
-        text: "欢迎回来，小鲸。当前消息服务器运行正常。",
-        sentAt: now - 90 * 60_000,
-        outgoing: false,
-        read: true,
-      },
-    ],
-  ],
-  [
-    TERMINAL_CONTACT_ID,
-    [
-      {
-        id: 7,
-        contactId: TERMINAL_CONTACT_ID,
-        senderId: TERMINAL_CONTACT_ID,
-        senderName: "WSL 终端",
-        text: "Retro WSL Terminal 1.0\n输入 help 查看可用 Linux 命令。",
-        sentAt: now - 2 * 60_000,
-        outgoing: false,
-        read: true,
-      },
-    ],
-  ],
-  ["oldfriend", []],
-]);
+/** 官 key 里的一家：只放不随周期变的（配额、余额、套餐），用量在 periods 里 */
+export interface ProviderSection {
+  id: string;
+  name: string;
+  quotas: QuotaWindow[];
+  plan: string | null;
+  balanceCny: number | null;
+  available: boolean | null;
+  error: string | null;
+}
 
-let mockMessageId = 20;
-let mockActiveContact = "ache";
+/** OPENLUX 卡里不随周期变的部分 */
+export interface OpenLuxSection {
+  /** 接口给的累计消费（美元，已含真实分组倍率） */
+  totalUsd: number | null;
+  tokenName: string | null;
+  group: string | null;
+  error: string | null;
+}
 
-function clone<T>(value: T): T {
-  return structuredClone(value);
+export type PeriodId = "today" | "h24" | "d7";
+
+/** 一个统计周期（今日 / 近 24h / 近 7 天）下的用量 */
+export interface PeriodData {
+  id: PeriodId;
+  label: string;
+  totals: UsageTotals;
+  lux: UsageTotals;
+  luxModels: ModelUsageRow[];
+  /** 各模型估算费用合计（人民币） */
+  luxModelsCostCny: number | null;
+  /** 接口累计值差分出来的这段时间消费（美元）；台账不够长时为 null */
+  luxApiUsd: number | null;
+  luxApiPartial: boolean;
+  off: UsageTotals;
+  /** 官 key 各家按模型：key = ProviderSection.id */
+  providerModels: Record<string, ModelUsageRow[]>;
+}
+
+export interface DayUsage {
+  date: string;
+  lux: UsageTotals;
+  off: UsageTotals;
+}
+
+export interface TokenUsageSnapshot {
+  updatedAtMs: number;
+  rate: number;
+  today: string;
+  /** 三个周期的数据都在，面板上切 今日 / 近 24h / 近 7 天 只是换一份亮 */
+  periods: PeriodData[];
+  lux: OpenLuxSection;
+  providers: ProviderSection[];
+  week: DayUsage[];
+  errors: string[];
 }
 
 function isTauri(): boolean {
   return "__TAURI_INTERNALS__" in window;
 }
 
-function isTerminalContactId(contactId: string): boolean {
-  return contactId === TERMINAL_CONTACT_ID || /^terminal-\d+$/.test(contactId);
-}
-
-function normalizeTerminalName(displayName: string): string {
-  const normalized = displayName.trim();
-  if (!normalized) throw new Error("终端名称不能为空");
-  if ([...normalized].length > 24) throw new Error("终端名称不能超过 24 个字符");
-  if ([...normalized].some((character) => /[\u0000-\u001f\u007f]/.test(character))) {
-    throw new Error("终端名称包含不支持的控制字符");
-  }
-  return normalized;
-}
-
-interface PreviewResolvedProjectFolder {
-  location: ProjectFolderLocation;
-}
-
-function isValidWindowsComponent(component: string): boolean {
-  return Boolean(component)
-    && component !== "."
-    && component !== ".."
-    && !/[\u0000-\u001f\u007f<>:"|?*]/.test(component)
-    && !/[. ]$/.test(component);
-}
-
-function normalizeProjectPathComponents(input: string, windowsRules: boolean): string[] {
-  const components: string[] = [];
-  input.split(/[\\/]+/).forEach((component) => {
-    if (!component || component === ".") return;
-    if (component === "..") {
-      if (!components.pop()) throw new Error("项目路径不能越过根目录");
-      return;
-    }
-    if (/[\u0000-\u001f\u007f]/.test(component)) {
-      throw new Error("项目路径包含不支持的控制字符");
-    }
-    if (windowsRules && !isValidWindowsComponent(component)) {
-      throw new Error("项目路径包含 Windows 不支持的字符");
-    }
-    components.push(component);
-  });
-  return components;
-}
-
-function resolvePreviewProjectPath(input: string): PreviewResolvedProjectFolder {
-  const value = input.trim();
-  if (!value) throw new Error("请输入项目文件夹路径");
-  if ([...value].length > 1024) throw new Error("项目路径不能超过 1024 个字符");
-  if (/[\u0000-\u001f\u007f]/.test(value)) {
-    throw new Error("项目路径包含不支持的控制字符");
-  }
-
-  const driveMatch = /^([a-z]):[\\/](.*)$/i.exec(value);
-  if (driveMatch) {
-    const drive = driveMatch[1]!.toUpperCase();
-    const components = normalizeProjectPathComponents(driveMatch[2] ?? "", true);
-    const path = components.length > 0 ? `${drive}:\\${components.join("\\")}` : `${drive}:\\`;
-    return {
-      location: {
-        name: components.at(-1) ?? `${drive} 盘`,
-        path,
-        wslPath: components.length > 0
-          ? `/mnt/${drive.toLowerCase()}/${components.join("/")}`
-          : `/mnt/${drive.toLowerCase()}`,
-        wslDistribution: null,
-      },
-    };
-  }
-  if (/^[^\\/]:/.test(value)) {
-    throw new Error("Windows 项目路径必须是盘符绝对路径，例如 C:\\workspace\\project");
-  }
-
-  if (value === "~" || /^~[\\/]/.test(value)) {
-    const relativeComponents = normalizeProjectPathComponents(value.slice(1), false);
-    const components = ["home", "wsl-user", ...relativeComponents];
-    const path = `/${components.join("/")}`;
-    return {
-      location: {
-        name: relativeComponents.at(-1) ?? "wsl-user",
-        path,
-        wslPath: path,
-        wslDistribution: null,
-      },
-    };
-  }
-  if (value.startsWith("~")) {
-    throw new Error("WSL 用户主目录路径仅支持 ~ 或 ~/...");
-  }
-
-  if (/^(?:\\\\|\/\/)/.test(value)) {
-    const components = value.replace(/^[\\/]+/, "").split(/[\\/]+/).filter(Boolean);
-    if (components.length < 2) throw new Error("UNC 项目路径必须包含服务器和共享名称");
-    const [rawServer, share, ...rest] = components as [string, string, ...string[]];
-    const isWslUnc = /^(?:wsl\.localhost|wsl\$)$/i.test(rawServer);
-    if (isWslUnc) {
-      if (!isValidWindowsComponent(share)) throw new Error("WSL 发行版名称无效");
-      const linuxComponents = normalizeProjectPathComponents(rest.join("/"), false);
-      const server = rawServer.toLowerCase() === "wsl.localhost" ? "wsl.localhost" : "wsl$";
-      const path = `\\\\${server}\\${share}${linuxComponents.length ? `\\${linuxComponents.join("\\")}` : ""}`;
-      return {
-        location: {
-          name: linuxComponents.at(-1) ?? share,
-          path,
-          wslPath: linuxComponents.length ? `/${linuxComponents.join("/")}` : "/",
-          wslDistribution: share,
-        },
-      };
-    }
-
-    if (!isValidWindowsComponent(rawServer) || !isValidWindowsComponent(share)) {
-      throw new Error("UNC 项目路径的服务器或共享名称无效");
-    }
-    const pathComponents = normalizeProjectPathComponents(rest.join("/"), true);
-    const path = `\\\\${rawServer}\\${share}${pathComponents.length ? `\\${pathComponents.join("\\")}` : ""}`;
-    const wslPath = `/mnt/unc/${[rawServer, share, ...pathComponents].join("/")}`;
-    return {
-      location: {
-        name: pathComponents.at(-1) ?? share,
-        path,
-        wslPath,
-        wslDistribution: null,
-      },
-    };
-  }
-
-  const components = normalizeProjectPathComponents(value, false);
-  const path = components.length ? `/${components.join("/")}` : "/";
-  return {
-    location: {
-      name: components.at(-1) ?? "/",
-      path,
-      wslPath: path,
-      wslDistribution: null,
-    },
-  };
-}
-
-function resolvePreviewProjectFolder(input: string): ProjectFolderLocation {
-  return resolvePreviewProjectPath(input).location;
-}
-
-function previewWslPath(projectPath?: string): string {
-  if (!projectPath) return "/home/developer/project";
-  return resolvePreviewProjectPath(projectPath).location.wslPath;
-}
-
-function mockReply(contact: Contact, lastText: string): string {
-  if (contact.id === "service") {
-    return "您好，这里是 OICQ 服务台。当前线路畅通，消息已成功送达。";
-  }
-  if (/在吗|在不在/.test(lastText)) return "在呢，刚看到消息。";
-  if (/吃饭|晚饭/.test(lastText)) return "还没，正准备下楼。你呢？";
-  if (/周末|明天|今晚/.test(lastText)) return "可以，我先把时间记下来，到时再联系。";
-  if (/文件|照片/.test(lastText)) return "收到了，速度还挺快的。";
-  const replies = [
-    "好，我知道了。",
-    "哈哈，这个界面一看就很亲切。",
-    "没问题，晚一点再联系。",
-    "消息收到，网络今天还挺稳定。",
-  ];
-  return replies[(mockMessageId + contact.id.length) % replies.length] ?? replies[0];
-}
-
-function mockTerminalExecution(
-  command: string,
-  contactId = TERMINAL_CONTACT_ID,
-  projectPath?: string,
-): TerminalExecution {
-  const mockProjectRoot = previewWslPath(projectPath);
-  const terminalContact = mockContacts.find((contact) => contact.id === contactId);
-  const normalized = command.trim();
-  const commandMessage: Message = {
-    id: mockMessageId++,
-    contactId,
-    senderId: mockUser.id,
-    senderName: mockUser.displayName,
-    text: normalized,
-    sentAt: Date.now(),
-    outgoing: true,
-    read: true,
-  };
-  const lower = normalized.toLocaleLowerCase();
-  let output = "";
-  if (lower === "help" || lower === "?") {
-    output = "可用命令：help  pwd  ls  whoami  date  echo <文字>\n桌面版通过 wsl.exe 连接默认 Linux 发行版。";
-  } else if (lower === "pwd") {
-    output = mockProjectRoot;
-  } else if (lower === "ls") {
-    output = "README.md\npackage.json\nsrc\nsrc-tauri\nscripts";
-  } else if (lower === "whoami") {
-    output = "wsl-user";
-  } else if (lower === "date") {
-    output = new Date().toString();
-  } else if (lower.startsWith("echo ")) {
-    output = normalized.slice(5);
-  } else {
-    output = "浏览器预览不会启动 wsl.exe。请使用 Tauri 桌面版访问 WSL 终端。";
-  }
-  const outputMessage: Message = {
-    id: mockMessageId++,
-    contactId,
-    senderId: contactId,
-    senderName: terminalContact?.displayName ?? "项目终端",
-    text: output || "(命令执行完成，没有输出)",
-    sentAt: Date.now(),
-    outgoing: false,
-    read: true,
-  };
-  const conversation = mockMessages.get(contactId) ?? [];
-  conversation.push(commandMessage, outputMessage);
-  mockMessages.set(contactId, conversation);
-  mockActiveContact = contactId;
-  if (terminalContact) {
-    terminalContact.lastMessage = outputMessage.text;
-    terminalContact.lastMessageAt = outputMessage.sentAt;
-  }
-  return {
-    commandMessage: clone(commandMessage),
-    outputMessage: clone(outputMessage),
-    cwd: mockProjectRoot,
-    exitCode: 0,
-    success: true,
-  };
-}
-
 export const backend = {
   async bootstrap(): Promise<AppSnapshot> {
     if (isTauri()) return invoke<AppSnapshot>("bootstrap");
-    return clone({
-      currentUser: mockUser,
-      contacts: mockContacts,
-      messages: mockMessages.get(mockActiveContact) ?? [],
-      activeContactId: mockActiveContact,
+    return structuredClone({
+      currentUser: previewUser,
+      contacts: previewContacts,
+      activeContactId: previewActiveContactId,
     });
-  },
-
-  async getConversation(contactId: string): Promise<Message[]> {
-    if (isTauri()) {
-      return invoke<Message[]>("get_conversation", { contactId });
-    }
-    mockActiveContact = contactId;
-    return clone(mockMessages.get(contactId) ?? []);
-  },
-
-  async sendMessage(contactId: string, text: string): Promise<Message> {
-    if (isTauri()) return invoke<Message>("send_message", { contactId, text });
-    const contact = mockContacts.find((item) => item.id === contactId);
-    if (!contact) throw new Error("联系人不存在");
-    mockActiveContact = contactId;
-    const message: Message = {
-      id: mockMessageId++,
-      contactId,
-      senderId: mockUser.id,
-      senderName: mockUser.displayName,
-      text: text.trim(),
-      sentAt: Date.now(),
-      outgoing: true,
-      read: true,
-    };
-    mockMessages.get(contactId)?.push(message);
-    contact.lastMessage = message.text;
-    contact.lastMessageAt = message.sentAt;
-    return clone(message);
-  },
-
-  async generateReply(contactId: string): Promise<Message> {
-    if (isTauri()) return invoke<Message>("generate_reply", { contactId });
-    const contact = mockContacts.find((item) => item.id === contactId);
-    if (!contact) throw new Error("联系人不存在");
-    const conversation = mockMessages.get(contactId) ?? [];
-    const lastText = [...conversation].reverse().find((item) => item.outgoing)?.text ?? "";
-    const message: Message = {
-      id: mockMessageId++,
-      contactId,
-      senderId: contact.id,
-      senderName: contact.displayName,
-      text: mockReply(contact, lastText),
-      sentAt: Date.now(),
-      outgoing: false,
-      read: contactId === mockActiveContact,
-    };
-    conversation.push(message);
-    mockMessages.set(contactId, conversation);
-    contact.lastMessage = message.text;
-    contact.lastMessageAt = message.sentAt;
-    if (contactId !== mockActiveContact) contact.unreadCount += 1;
-    return clone(message);
-  },
-
-  async markRead(contactId: string): Promise<Contact> {
-    if (isTauri()) return invoke<Contact>("mark_read", { contactId });
-    const contact = mockContacts.find((item) => item.id === contactId);
-    if (!contact) throw new Error("联系人不存在");
-    mockActiveContact = contactId;
-    contact.unreadCount = 0;
-    const messages = mockMessages.get(contactId) ?? [];
-    messages.forEach((message) => {
-      message.read = true;
-    });
-    return clone(contact);
   },
 
   async createTerminalContact(): Promise<Contact> {
     if (isTauri()) return invoke<Contact>("create_terminal_contact");
-    let ordinal = 2;
-    while (mockContacts.some((contact) => contact.id === `terminal-${ordinal}`)) {
-      ordinal += 1;
-    }
-    const contact: Contact = {
-      id: `terminal-${ordinal}`,
-      displayName: `WSL 终端 ${ordinal}`,
-      account: `WSL SHELL #${ordinal}`,
-      avatarSeed: "terminal",
-      presence: "online",
-      statusMessage: "独立 WSL2 终端会话",
-      group: "工具",
-      unreadCount: 0,
-      lastMessage: "等待启动 Linux shell。",
-      lastMessageAt: Date.now(),
-    };
-    mockContacts.push(contact);
-    mockMessages.set(contact.id, []);
-    mockActiveContact = contact.id;
-    return clone(contact);
+    return previewCreateTerminalContact();
   },
 
   async renameTerminalContact(
@@ -564,11 +151,16 @@ export const backend = {
     if (isTauri()) {
       return invoke<Contact>("rename_terminal_contact", { contactId, displayName });
     }
-    if (!isTerminalContactId(contactId)) throw new Error("只能重命名 WSL 终端");
-    const contact = mockContacts.find((item) => item.id === contactId);
+    const contact = previewContacts.find((item) => item.id === contactId);
     if (!contact) throw new Error("终端不存在");
     contact.displayName = normalizeTerminalName(displayName);
-    return clone(contact);
+    return structuredClone(contact);
+  },
+
+  async setPresence(presence: Presence): Promise<Contact> {
+    if (isTauri()) return invoke<Contact>("set_presence", { presence });
+    previewUser.presence = presence;
+    return structuredClone(previewUser);
   },
 
   async parseProjectFolder(path: string): Promise<ProjectFolderLocation> {
@@ -601,16 +193,6 @@ export const backend = {
       path: folder.path,
       wslDistribution: folder.wslDistribution ?? undefined,
     });
-  },
-
-  async executeTerminal(
-    command: string,
-    contactId = TERMINAL_CONTACT_ID,
-    projectPath?: string,
-  ): Promise<TerminalExecution> {
-    if (isTauri()) return invoke<TerminalExecution>("execute_terminal", { command });
-    if (!command.trim()) throw new Error("命令不能为空");
-    return mockTerminalExecution(command, contactId, projectPath);
   },
 
   async openPty(
@@ -704,9 +286,14 @@ export const backend = {
     }
   },
 
-  async setPresence(presence: Presence): Promise<Contact> {
-    if (isTauri()) return invoke<Contact>("set_presence", { presence });
-    mockUser.presence = presence;
-    return clone(mockUser);
+  async tokenUsageSnapshot(): Promise<TokenUsageSnapshot> {
+    if (isTauri()) return invoke<TokenUsageSnapshot>("token_usage_snapshot");
+    return previewTokenUsage();
+  },
+
+  /** 上一次采集的结果（台账里存的，毫秒级返回），没有就 null */
+  async tokenUsageLast(): Promise<TokenUsageSnapshot | null> {
+    if (isTauri()) return invoke<TokenUsageSnapshot | null>("token_usage_last");
+    return previewTokenUsage(60_000);
   },
 };

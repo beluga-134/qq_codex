@@ -42,6 +42,7 @@
 
 html,
 body,
+/* ════════ 基础元素（body / textarea / button / 焦点） ════════ */
 #app {
   width: 100%;
   height: 100%;
@@ -100,6 +101,7 @@ svg {
   stroke-width: 2;
 }
 
+/* ════════ 窗口外壳 / 缩放手柄 ════════ */
 .app-shell {
   position: relative;
   display: grid;
@@ -202,6 +204,7 @@ svg {
   cursor: nw-resize;
 }
 
+/* ════════ 标题栏 / 窗口控件 / 菜单栏 ════════ */
 .xp-titlebar {
   position: relative;
   z-index: 20;
@@ -318,6 +321,7 @@ svg {
   background: #fff3c8;
 }
 
+/* ════════ 工作区网格 / 便签面板 / 小屏单栏 ════════ */
 .workspace {
   position: relative;
   display: grid;
@@ -571,6 +575,7 @@ svg {
   }
 }
 
+/* ════════ 左侧好友栏：自己资料 / 搜索 / 页签 ════════ */
 .roster-pane {
   display: grid;
   grid-template-rows: 78px 28px 27px minmax(0, 1fr) 28px;
@@ -835,6 +840,7 @@ svg {
   font-weight: 700;
 }
 
+/* ════════ 联系人列表：分组头 / 联系人行 / 项目文件夹行 ════════ */
 .contact-list {
   min-height: 0;
   overflow-x: hidden;
@@ -1330,20 +1336,13 @@ svg {
   text-align: right;
 }
 
-.empty-roster,
-.empty-conversation {
+.empty-roster {
+  padding: 28px 8px;
   color: #747b81;
   text-align: center;
 }
 
-.empty-roster {
-  padding: 28px 8px;
-}
-
-.empty-conversation {
-  padding: 54px 8px;
-}
-
+/* ════════ 工具条通用（roster-tools / chat-actionbar / format-toolbar） ════════ */
 .roster-tools,
 .chat-actionbar,
 .format-toolbar {
@@ -1393,6 +1392,7 @@ svg {
   border-right: 1px solid var(--control-light);
 }
 
+/* ════════ 右侧面板头部：联系人信息 / 操作栏 ════════ */
 .chat-pane {
   display: grid;
   grid-template-rows: 68px 30px minmax(180px, 1fr);
@@ -1478,7 +1478,17 @@ svg {
   font-size: 11px;
 }
 
+/* 头像栏第三行：签名文字 */
+.chat-signature-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
 .chat-signature {
+  flex: 0 1 auto;
+  min-width: 0;
   max-width: 100%;
   overflow: hidden;
   color: #3d4f5d;
@@ -1509,6 +1519,7 @@ svg {
   text-overflow: ellipsis;
 }
 
+/* ════════ 终端宿主 / 图片悬浮预览 ════════ */
 .transcript-frame {
   position: relative;
   min-width: 0;
@@ -1878,6 +1889,7 @@ svg {
   }
 }
 
+/* ════════ 终端模式下面板的配色 ════════ */
 .terminal-host .xterm-viewport {
   overflow-y: auto;
   background: var(--paper) !important;
@@ -1886,65 +1898,6 @@ svg {
 
 .terminal-host .xterm-screen {
   padding-right: 2px;
-}
-
-.date-separator {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 1px 0 10px;
-  color: #899098;
-  font-size: 11px;
-  text-align: center;
-}
-
-.date-separator::before,
-.date-separator::after {
-  content: "";
-  flex: 1;
-  border-top: 1px dashed #c3c5bf;
-}
-
-.date-separator span {
-  padding: 0 4px;
-}
-
-.message-group {
-  margin: 0 0 11px;
-}
-
-.message-meta {
-  display: flex;
-  align-items: baseline;
-  gap: 7px;
-  min-height: 19px;
-}
-
-.message-meta strong {
-  color: #0054b4;
-  font-size: 12px;
-  line-height: 18px;
-}
-
-.message-group.outgoing .message-meta strong {
-  color: #178326;
-}
-
-.message-meta time {
-  color: #8c9399;
-  font-size: 10px;
-}
-
-.message-body {
-  margin: 0;
-  padding-left: 12px;
-  color: #121212;
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
-}
-
-.message-body + .message-body {
-  margin-top: 3px;
 }
 
 .terminal-mode .chat-contact-header {
@@ -2059,6 +2012,7 @@ svg {
   font-family: var(--mono-font);
 }
 
+/* ════════ 底部输入区（当前整体隐藏，见上方「彻底移除」那段） ════════ */
 .composer-splitter {
   margin: 1px 5px 0;
   border-top: 1px solid var(--control-dark);
@@ -2242,6 +2196,7 @@ svg {
   box-shadow: inset 1px 1px var(--control-mid);
 }
 
+/* ════════ 状态栏 ════════ */
 .status-bar {
   display: grid;
   grid-template-columns: 235px minmax(0, 1fr) 82px;
@@ -2294,6 +2249,7 @@ svg {
   font-variant-numeric: tabular-nums;
 }
 
+/* ════════ 弹出菜单 / toast ════════ */
 .popup-menu {
   position: fixed;
   z-index: 100;
@@ -2350,6 +2306,7 @@ svg {
   bottom: auto;
 }
 
+/* ════════ 对话框（XP 风格） ════════ */
 .dialog-backdrop {
   position: fixed;
   z-index: 110;
@@ -2585,18 +2542,9 @@ svg {
     inset -1px -1px var(--control-mid);
 }
 
-.message-flash .xp-titlebar {
-  animation: title-flash 240ms steps(2, end) 2;
-}
-
+/* ════════ 窗口抖动 / 滚动条 ════════ */
 .window-nudge {
   animation: window-nudge 420ms steps(2, end);
-}
-
-@keyframes title-flash {
-  50% {
-    filter: brightness(1.35);
-  }
 }
 
 @keyframes window-nudge {
@@ -2640,6 +2588,7 @@ svg {
   box-shadow: inset -1px -1px var(--control-mid);
 }
 
+/* ════════ 响应式 ════════ */
 @media (max-width: 839px) {
   .workspace {
     grid-template-columns: 218px 4px minmax(0, 1fr) 4px var(--notes-width, 220px);

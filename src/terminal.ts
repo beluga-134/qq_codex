@@ -6,6 +6,7 @@ import { Terminal as XtermTerminal, type IDisposable } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 
 import { backend, type PtyExit } from "./backend";
+import { previewTerminalOutput } from "./preview-mock";
 import { query, showToast } from "./ui";
 import { state, isTauriRuntime, isTerminalContact } from "./state";
 import type { ProjectFolder, ProjectFolderLocation } from "./types";
@@ -401,12 +402,12 @@ let hoverPreviewPath = "";
 
 /** 终端里可悬浮预览的图片路径（POSIX 绝对路径 / Windows 盘符 / UNC） */
 const IMAGE_PATH_REGEX =
-  /(?:\\\\[^\s"'<>|]+|[A-Za-z]:\\[^\s"'<>|]+|\/[^\s"'<>|]+)\.(?:png|jpe?g|gif|webp|bmp)/gi;
+  /(?:\\\\[^\s"'<>|]+|[A-Za-z]:[\\/][^\s"'<>|]+|\/[^\s"'<>|]+)\.(?:png|jpe?g|gif|webp|bmp)/gi;
 /** 终端里可点击用系统默认程序打开的文件路径（任意类型）：绝对路径 + 扩展名结尾；
  * 排除图片（图片走悬浮预览/大图）；扩展名后须是空白/行尾，避免路径中
  * 间目录带点（/a/b.c/d）或 yml:3:5 位置后缀被截成半截路径 */
 const FILE_PATH_REGEX =
-  /(?:\\[^\s"'<>|]+|[A-Za-z]:\\[^\s"'<>|]+|\/[^\s"'<>|]+)\.(?!png|jpe?g|gif|webp|bmp)[A-Za-z0-9]{1,8}(?=[\s"'!,.;?*_`~<>()（）\[\]【】《》""''…,，。、；：？！]|$)/gi;
+  /(?:\\[^\s"'<>|]+|[A-Za-z]:[\\/][^\s"'<>|]+|\/[^\s"'<>|]+)\.(?!png|jpe?g|gif|webp|bmp)[A-Za-z0-9]{1,8}(?=[\s"'!,.;?*_`~<>()（）\[\]【】《》""''…,，。、；：？！]|$)/gi;
 /** 路径 → data: URL 缓存：带 mtime/size 失效判定，同名文件重绘后悬浮自动刷新 */
 interface CachedTerminalImage {
   url: string;
@@ -1145,26 +1146,11 @@ export function handlePreviewTerminalInput(pane: TerminalPaneRuntime, data: stri
         pane.terminal.write("wsl$ ");
         continue;
       }
-      void backend
-        .executeTerminal(
-          command,
-          pane.workspace.contactId,
-          pane.workspace.projectFolder?.path,
-        )
-        .then((execution) => {
-          if (!pane.disposed) {
-            pane.terminal.write(
-              `${execution.outputMessage.text.replace(/\n/g, "\r\n")}\r\nwsl$ `,
-            );
-          }
-        })
-        .catch((error) => {
-          if (!pane.disposed) {
-            pane.terminal.write(
-              `[error] ${error instanceof Error ? error.message : String(error)}\r\nwsl$ `,
-            );
-          }
-        });
+      // 浏览器预览没有 WSL，给点假输出；桌面版走 PTY，不会到这
+      const output = previewTerminalOutput(command, pane.workspace.projectFolder?.path);
+      if (!pane.disposed) {
+        pane.terminal.write(`${output.replace(/\n/g, "\r\n")}\r\nwsl$ `);
+      }
     } else if (character === "\u007f" || character === "\b") {
       if (pane.lineBuffer.length > 0) {
         pane.lineBuffer = pane.lineBuffer.slice(0, -1);

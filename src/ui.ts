@@ -1,6 +1,7 @@
 //! UI 基础件：图标表/渲染、DOM 查询、toast。从 main.ts 拆出。
 
 import { createIcons,
+ArrowDownToLine,
 ArrowLeft,
   Bell,
   Bold,
@@ -48,6 +49,7 @@ ArrowLeft,
   ZoomOut } from "lucide";
 
 const iconSet = {
+  ArrowDownToLine,
   ArrowLeft,
   Bell,
   Bold,

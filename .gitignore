@@ -18,3 +18,7 @@ open-with.json
 logs/
 resume.json
 click-test.txt
+token-usage.json
+token-usage-cache.json
+retro-messenger.exe
+tmp/

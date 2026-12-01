@@ -37,28 +37,8 @@ export interface Contact {
   lastMessageAt: number;
 }
 
-export interface Message {
-  id: number;
-  contactId: string;
-  senderId: string;
-  senderName: string;
-  text: string;
-  sentAt: number;
-  outgoing: boolean;
-  read: boolean;
-}
-
 export interface AppSnapshot {
   currentUser: Contact;
   contacts: Contact[];
-  messages: Message[];
   activeContactId: string;
-}
-
-export interface TerminalExecution {
-  commandMessage: Message;
-  outputMessage: Message;
-  cwd: string;
-  exitCode: number | null;
-  success: boolean;
 }

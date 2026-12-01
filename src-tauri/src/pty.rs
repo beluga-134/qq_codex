@@ -1,12 +1,12 @@
 //! 持久 PTY 会话（wsl.exe/登录 shell）：open/write/resize/close 与 shell 候选配置。
 
 use crate::projects::*;
-use crate::terminal_exec::*;
 use crate::types::*;
 use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::io::{Read, Write};
+use std::path::PathBuf;
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
     Arc, Mutex,
@@ -15,6 +15,22 @@ use std::thread;
 use std::time::Duration;
 use tauri::ipc::{Channel, Response};
 use tauri::State;
+
+/// 没指定项目目录时 shell 的落脚点：打包后的 exe 旁边（exe 同目录就是项目根）。
+/// 开发时 `CARGO_MANIFEST_DIR` 指向 src-tauri，往上一级才是项目根。
+pub(crate) fn terminal_working_directory() -> PathBuf {
+    if let Ok(project_root) = std::env::var("PROJECT_ROOT") {
+        let path = PathBuf::from(project_root);
+        if path.is_dir() {
+            return path;
+        }
+    }
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    if let Some(project_root) = manifest_dir.parent().filter(|path| path.is_dir()) {
+        return project_root.to_path_buf();
+    }
+    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+}
 
 /// A live pseudo-terminal. The shell remains attached to this session until
 /// the user explicitly closes it or the shell exits, so cd/env/interactive

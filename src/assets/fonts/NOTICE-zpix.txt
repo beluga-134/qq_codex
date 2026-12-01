@@ -1,0 +1,9 @@
+Zpix (最像素) v3.3.0
+Project: https://github.com/SolidZORO/zpix-pixel-font
+Release: https://github.com/SolidZORO/zpix-pixel-font/releases/tag/v3.3.0
+Downloaded unchanged on 2026-12-01.
+
+The upstream project states that personal and education products may use it
+free of charge; commercial products require a paid license. The font must not
+be modified, reverse engineered, converted, split, resold, rented or otherwise
+redistributed for profit. Refer to the upstream README for the complete terms.
