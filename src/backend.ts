@@ -24,12 +24,174 @@ export interface PtyOpenResult {
   project: ProjectFolderLocation | null;
 }
 
+
+
+
 export type PtyData = ArrayBuffer | Uint8Array | number[];
 
 export interface ProjectStore {
   directories: ProjectDirectory[];
   folders: ProjectFolder[];
 }
+
+/** 「最近」栏目 token 面板：Rust token_usage_snapshot 的返回结构（见 src-tauri/src/token_usage.rs） */
+export interface UsageTotals {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  total: number;
+  calls: number;
+  /** 折多少钱（美元）：只有 OPENLUX 有，按公开价目 × 分组倍率估算；其余为 null */
+  costUsd: number | null;
+  /** 估算时按的分组倍率与分组名 */
+  costRatio: number | null;
+  costGroup: string | null;
+  /** 官方 key 逐请求按峰谷价累计；没有采用官方价目时为 null */
+  peakCny: number | null;
+  offPeakCny: number | null;
+}
+
+export interface ModelUsageRow {
+  model: string;
+  usage: UsageTotals;
+  /** usage.costUsd 折成人民币，或官方 key 峰谷费用之和 */
+  costCny: number | null;
+}
+
+export interface QuotaWindow {
+  label: string;
+  current: number;
+  limit: number;
+  remaining: number;
+  percentage: number;
+  resetAtMs: number | null;
+}
+
+/** 官 key 里的一家：只放不随周期变的（配额、余额、套餐），用量在 periods 里 */
+export interface ProviderSection {
+  id: string;
+  name: string;
+  quotas: QuotaWindow[];
+  plan: string | null;
+  balanceCny: number | null;
+  available: boolean | null;
+  error: string | null;
+}
+
+/** OPENLUX 卡里不随周期变的部分 */
+export interface OpenLuxSection {
+  /** 接口给的累计消费（美元，已含真实分组倍率） */
+  totalUsd: number | null;
+  tokenName: string | null;
+  group: string | null;
+  error: string | null;
+}
+
+export type PeriodId = "today" | "h24" | "d7";
+
+/** 一个统计周期（今日 / 近 24h / 近 7 天）下的用量 */
+export interface PeriodData {
+  id: PeriodId;
+  label: string;
+  totals: UsageTotals;
+  lux: UsageTotals;
+  luxModels: ModelUsageRow[];
+  /** 各模型估算费用合计（人民币） */
+  luxModelsCostCny: number | null;
+  /** 接口累计值差分出来的这段时间消费（美元）；台账不够长时为 null */
+  luxApiUsd: number | null;
+  luxApiPartial: boolean;
+  off: UsageTotals;
+  /** 官 key 各家按模型：key = ProviderSection.id */
+  providerModels: Record<string, ModelUsageRow[]>;
+}
+
+export interface DayUsage {
+  date: string;
+  lux: UsageTotals;
+  off: UsageTotals;
+}
+
+export interface TokenUsageSnapshot {
+  updatedAtMs: number;
+  rate: number;
+  today: string;
+  /** 三个周期的数据都在，面板上切 今日 / 近 24h / 近 7 天 只是换一份亮 */
+  periods: PeriodData[];
+  lux: OpenLuxSection;
+  providers: ProviderSection[];
+  week: DayUsage[];
+  errors: string[];
+}
+
+const RATE = 6.8;
+const usage = (input: number, output: number, cacheRead: number, cacheWrite = 0, costUsd: number | null = null, costGroup?: string, costRatio?: number): UsageTotals => ({
+  input, output, cacheRead, cacheWrite, total: input + output + cacheRead + cacheWrite, calls: 1,
+  costUsd, costGroup: costGroup ?? null, costRatio: costRatio ?? null, peakCny: null, offPeakCny: null,
+});
+const priced = (model: string, u: UsageTotals): ModelUsageRow => ({ model, usage: u, costCny: u.costUsd == null ? null : u.costUsd * RATE });
+const plain = (model: string, u: UsageTotals): ModelUsageRow => ({ model, usage: u, costCny: null });
+const sum = (...items: UsageTotals[]): UsageTotals => items.reduce((acc, item) => ({
+  input: acc.input + item.input, output: acc.output + item.output, cacheRead: acc.cacheRead + item.cacheRead,
+  cacheWrite: acc.cacheWrite + item.cacheWrite, total: acc.total + item.total, calls: acc.calls + item.calls,
+  costUsd: null, costRatio: null, costGroup: null, peakCny: null, offPeakCny: null,
+}), usage(0, 0, 0));
+const scale = (u: UsageTotals, k: number): UsageTotals => ({ ...u, input: Math.round(u.input * k), output: Math.round(u.output * k), cacheRead: Math.round(u.cacheRead * k), cacheWrite: Math.round(u.cacheWrite * k), total: Math.round(u.total * k), calls: Math.round(u.calls * k) });
+
+/** 浏览器预览用的示例数据（和像素风 demo 同一套数字） */
+const luxModelsToday: ModelUsageRow[] = [
+  priced("claude-fable-5", usage(600, 300_000, 2_651_400, 0, 1.34, "Claude-Code-1", 0.176)),
+  priced("gpt-6.2-astra", usage(10_000, 90_000, 1_014_000, 0, 0.33, "Codex-Gpt-1", 0.037)),
+  priced("gemini-4-carbon", usage(1_200, 12_000, 198_800, 0, 0.07, "Anti-Gemini-2", 0.15)),
+  priced("claude-opus-5", usage(600, 10_000, 45_400, 0, 0.04, "Kiro-Claude-1", 0.088)),
+];
+const luxToday = usage(12_400, 412_000, 3_316_000, 0, 1.76);
+const zaiModels = [plain("glm-5.4", usage(1_200_000, 400_000, 230_000)), plain("glm-5.3-flash", usage(300_000, 100_000, 20_000))];
+const kimiModel = plain("kimi-k3.1-pro", usage(10_000, 20_000, 102_000));
+const deepseekModel = plain("deepseek-flash", usage(1_390_000, 180_000, 3_330_400));
+const offToday = usage(2_900_000, 700_000, 3_682_400);
+const week: DayUsage[] = [
+  { date: "2026-11-24", lux: usage(0, 0, 0), off: usage(300_000, 100_000, 80_000) },
+  { date: "2026-11-25", lux: usage(100_000, 50_000, 670_000), off: usage(400_000, 150_000, 60_000) },
+  { date: "2026-11-26", lux: usage(80_000, 40_000, 420_000), off: usage(900_000, 300_000, 280_000) },
+  { date: "2026-11-27", lux: usage(300_000, 120_000, 1_490_000), off: usage(700_000, 200_000, 300_000) },
+  { date: "2026-11-28", lux: usage(150_000, 60_000, 750_000), off: usage(1_200_000, 400_000, 450_000) },
+  { date: "2026-11-29", lux: usage(900_000, 400_000, 3_940_000), off: usage(1_000_000, 300_000, 460_000) },
+  { date: new Date().toISOString().slice(0, 10), lux: luxToday, off: offToday },
+];
+const period = (id: PeriodId, label: string, lux: UsageTotals, luxModels: ModelUsageRow[], luxApiUsd: number | null, zai: ModelUsageRow[], kimi: ModelUsageRow, deepseek: ModelUsageRow, luxApiPartial = false): PeriodData => ({
+  id, label, lux, luxModels,
+  luxModelsCostCny: luxModels.reduce((acc, row) => (row.costCny == null ? acc : acc + row.costCny), 0),
+  luxApiUsd, luxApiPartial,
+  off: sum(...zai.map((row) => row.usage), kimi.usage, deepseek.usage),
+  totals: sum(lux, ...zai.map((row) => row.usage), kimi.usage, deepseek.usage),
+  providerModels: { zai, kimi: [kimi], deepseek: [deepseek] },
+});
+const mockTokenUsage: TokenUsageSnapshot = {
+  updatedAtMs: Date.now(),
+  rate: RATE,
+  today: new Date().toISOString().slice(0, 10),
+  periods: [
+    period("today", "今日", luxToday, luxModelsToday, 0.51, zaiModels, kimiModel, deepseekModel),
+    period("h24", "近 24h", scale(luxToday, 0.8), luxModelsToday.map((row) => ({ ...row, usage: scale(row.usage, 0.8), costCny: row.costCny == null ? null : row.costCny * 0.8 })), 0.41, zaiModels.map((row) => ({ ...row, usage: scale(row.usage, 0.8) })), { ...kimiModel, usage: scale(kimiModel.usage, 0.8) }, { ...deepseekModel, usage: scale(deepseekModel.usage, 0.8) }, true),
+    period("d7", "近 7 天", sum(...week.map((d) => d.lux)), luxModelsToday.map((row) => ({ ...row, usage: scale(row.usage, 4), costCny: row.costCny == null ? null : row.costCny * 4 })), 7.2, zaiModels.map((row) => ({ ...row, usage: scale(row.usage, 5) })), { ...kimiModel, usage: scale(kimiModel.usage, 3) }, { ...deepseekModel, usage: scale(deepseekModel.usage, 4) }, true),
+  ],
+  lux: { totalUsd: 50.82, tokenName: "claude", group: "default", error: null },
+  providers: [
+    {
+      id: "zai", name: "智谱 GLM", plan: "max", balanceCny: null, available: null, error: null,
+      quotas: [
+        { label: "5h 窗口", current: 7787, limit: 28000, remaining: 20213, percentage: 27, resetAtMs: Date.now() + 2 * 3_600_000 },
+        { label: "本月", current: 45699, limit: 140000, remaining: 94301, percentage: 32, resetAtMs: null },
+      ],
+    },
+    { id: "kimi", name: "Kimi", quotas: [], plan: null, balanceCny: 39.22, available: null, error: null },
+    { id: "deepseek", name: "DeepSeek", quotas: [], plan: null, balanceCny: -6.3, available: false, error: null },
+  ],
+  week,
+  errors: [],
+};
 
 const now = Date.now();
 
@@ -705,5 +867,16 @@ export const backend = {
     if (isTauri()) return invoke<Contact>("set_presence", { presence });
     mockUser.presence = presence;
     return clone(mockUser);
+  },
+
+  async tokenUsageSnapshot(): Promise<TokenUsageSnapshot> {
+    if (isTauri()) return invoke<TokenUsageSnapshot>("token_usage_snapshot");
+    return clone({ ...mockTokenUsage, updatedAtMs: Date.now() });
+  },
+
+  /** 上一次采集的结果（台账里存的，毫秒级返回），没有就 null */
+  async tokenUsageLast(): Promise<TokenUsageSnapshot | null> {
+    if (isTauri()) return invoke<TokenUsageSnapshot | null>("token_usage_last");
+    return clone({ ...mockTokenUsage, updatedAtMs: Date.now() - 60_000 });
   },
 };

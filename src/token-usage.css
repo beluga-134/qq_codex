@@ -1,0 +1,221 @@
+/* 「最近」栏目的 token 消耗面板：夜晶像素仪表台。只作用于 .tp，不碰应用其余部分。 */
+
+@font-face {
+  font-family: "Pixel Arcade";
+  src: url("./assets/fonts/press-start-2p-latin.woff2") format("woff2");
+  font-display: swap;
+}
+@font-face {
+  font-family: "Pixel CJK";
+  src: url("./assets/fonts/fusion-pixel-12px-proportional-sc.woff2") format("woff2");
+  font-display: swap;
+}
+@font-face {
+  font-family: "Zpix";
+  src: url("./assets/fonts/zpix.woff2") format("woff2");
+  font-display: swap;
+}
+
+.tp {
+  --px-bg: #111425;
+  --px-bg2: #191d33;
+  --px-bg3: #232943;
+  --px-panel: #0d1020;
+  --px-line: #39425f;
+  --px-line2: #6d789b;
+  --px-text: #f1eddc;
+  --px-dim: #969fba;
+  --lux: #ffc95c;
+  --lux2: #fff0b0;
+  --lux3: #695329;
+  --off: #60e6ad;
+  --off2: #baf7da;
+  --off3: #245d49;
+  --warn: #ff7379;
+  --empty: #292f49;
+  --shadow: rgba(3, 5, 15, 0.55);
+  --cut: polygon(4px 0, calc(100% - 4px) 0, calc(100% - 4px) 2px, 100% 2px, 100% calc(100% - 4px), calc(100% - 2px) calc(100% - 4px), calc(100% - 2px) 100%, 4px 100%, 4px calc(100% - 2px), 0 calc(100% - 2px), 0 4px, 2px 4px, 2px 2px, 4px 2px);
+
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  margin: 4px;
+  min-height: calc(100% - 8px);
+  padding: 10px 8px 12px;
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  color: var(--px-text);
+  background: var(--px-bg);
+  font-family: "Zpix", "Pixel CJK", "WQY UI Fallback", monospace;
+  font-size: 12px;
+  line-height: 1.45;
+  image-rendering: pixelated;
+  box-shadow:
+    0 -2px 0 0 var(--px-line2), 0 2px 0 0 var(--px-line2),
+    -2px 0 0 0 var(--px-line2), 2px 0 0 0 var(--px-line2),
+    4px 4px 0 0 var(--shadow);
+  user-select: none;
+}
+.tp *, .tp *::before, .tp *::after { box-sizing: border-box; }
+.tp > * { flex: none; position: relative; z-index: 1; }
+/* 像素网格与扫描线只做质感，不抢数据。 */
+.tp::before {
+  content: "";
+  position: absolute;
+  z-index: 0;
+  inset: 0;
+  pointer-events: none;
+  background-image:
+    linear-gradient(rgba(109, 120, 155, 0.035) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(109, 120, 155, 0.035) 1px, transparent 1px);
+  background-size: 8px 8px;
+}
+.tp::after {
+  content: "";
+  position: absolute;
+  z-index: 2;
+  inset: 0;
+  pointer-events: none;
+  background: repeating-linear-gradient(0deg, rgba(255, 255, 255, 0.018) 0 1px, transparent 1px 4px);
+}
+
+.tp .n { font-family: "Zpix", "Pixel Arcade", monospace; font-size: 12px; line-height: 1.25; }
+.tp .n.big { font-family: "Pixel Arcade", "Pixel CJK", monospace; font-size: 16px; line-height: 1.35; }
+.tp .dim { color: var(--px-dim); }
+.tp .luxc { color: var(--lux); }
+.tp .offc { color: var(--off); }
+.tp .warnc { color: var(--warn); }
+.tp .pxi { display: block; flex: none; image-rendering: pixelated; stroke-width: 0; }
+
+/* 顶部：状态行 + 周期分段控件 + 主仪表。 */
+.tp .tp-head { display: grid; grid-template-columns: minmax(0, 1fr); padding-bottom: 10px; border-bottom: 2px solid var(--px-line); }
+.tp .tp-topline, .tp .tp-subhead { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.tp .tp-title { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; letter-spacing: 0; }
+.tp .tp-led { width: 6px; height: 6px; background: var(--off); box-shadow: 0 0 0 2px var(--off3); }
+.tp .tp-led.busy { background: var(--lux); box-shadow: 0 0 0 2px var(--lux3); animation: tp-blink 1s steps(2, end) infinite; }
+.tp .tp-live { padding: 1px 4px; color: var(--off); border: 1px solid var(--off3); font-family: "Pixel Arcade", monospace; font-size: 6px; line-height: 1.5; letter-spacing: 1px; }
+.tp .tp-subhead { margin-top: 5px; color: var(--px-dim); font-family: "Pixel Arcade", monospace; font-size: 6px; letter-spacing: 1px; }
+.tp .tp-date { font-family: "Zpix", "Pixel CJK", monospace; font-size: 12px; letter-spacing: 0; white-space: nowrap; }
+
+.tp .tp-periods { display: flex; gap: 2px; margin-top: 10px; padding: 3px; background: var(--px-panel); box-shadow: 0 0 0 2px var(--px-line); }
+.tp .pper { flex: 1 1 0; min-width: 0; padding: 5px 3px 4px; color: var(--px-dim); background: transparent; border: 0; border-radius: 0; font-family: "Zpix", "Pixel CJK", monospace; font-size: 12px; line-height: 1.25; white-space: nowrap; cursor: pointer; }
+.tp .pper:hover { color: var(--lux2); background: var(--px-bg3); }
+.tp .pper.on { color: var(--px-panel); background: var(--lux); box-shadow: inset 0 -3px 0 #c68e36, inset 0 2px 0 var(--lux2); }
+.tp .pper:active { transform: translate(1px, 1px); }
+.tp .pper:focus-visible, .tp .pxbtn:focus-visible { outline: 2px dashed var(--lux2); outline-offset: 3px; }
+
+.tp .tp-hero { margin-top: 10px; padding: 8px 9px 9px; overflow: hidden; border: 2px solid var(--lux3); background: var(--px-bg2); clip-path: var(--cut); }
+.tp .tp-hero::before { content: ""; position: absolute; top: 0; left: 10px; width: 34px; height: 2px; background: var(--lux); }
+.tp .hero-cap { display: flex; align-items: center; gap: 3px; color: var(--px-dim); font-family: "Pixel Arcade", monospace; font-size: 6px; line-height: 1.5; letter-spacing: 1px; }
+.tp .hero-cap span { margin-right: auto; }
+.tp .hero-cap i { display: block; width: 3px; height: 3px; background: var(--lux3); }
+.tp .hero-cap i:first-of-type { background: var(--lux); }
+.tp .hero-main { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 6px; margin-top: 5px; white-space: nowrap; }
+.tp .hero-main .big { color: var(--lux2); text-shadow: 2px 2px 0 var(--lux3); }
+.tp .hero-unit { color: var(--px-dim); font-family: "Pixel Arcade", monospace; font-size: 6px; }
+.tp .tp-hero .cost { margin-left: auto; color: var(--off2); font-size: 12px; text-shadow: none; }
+
+.tp .tp-share { display: flex; gap: 2px; height: 10px; margin-top: 8px; padding: 2px; background: var(--px-panel); box-shadow: 0 0 0 1px var(--px-line); }
+.tp .tp-share i { display: block; height: 100%; min-width: 2px; }
+.tp .tp-legend { display: flex; flex-direction: column; gap: 3px; margin-top: 7px; color: var(--px-dim); white-space: nowrap; }
+.tp .tp-legend > span { display: flex; align-items: center; gap: 4px; }
+.tp .tp-legend i { display: inline-block; width: 6px; height: 6px; margin-right: 2px; box-shadow: 1px 1px 0 var(--px-panel); }
+.tp .tp-legend .n { margin-left: auto; color: var(--px-text); }
+
+/* 卡片：统一切角，主色只留在边线和关键数字上。 */
+.tp .card { position: relative; margin-top: 12px; padding: 8px 7px 9px; border: 2px solid var(--px-line); background: var(--px-bg2); clip-path: var(--cut); }
+.tp .card::before { content: ""; position: absolute; top: 0; left: 10px; width: 28px; height: 2px; background: var(--px-line2); }
+.tp .card.lux { border-color: var(--lux3); }
+.tp .card.lux::before { background: var(--lux); }
+.tp .card.lux .card-head { gap: 4px; }
+.tp .card.lux .card-head .right { gap: 3px; }
+.tp .card.off { border-color: var(--off3); }
+.tp .card.off::before { background: var(--off); }
+.tp .card-head { display: flex; align-items: center; gap: 6px; min-height: 22px; padding-bottom: 7px; border-bottom: 1px solid var(--px-line); white-space: nowrap; }
+.tp .card-head > * { flex: none; }
+.tp .card-head .nm { font-size: 12px; letter-spacing: 0.5px; }
+.tp .card-head .tag, .tp .prov-head .tag { padding: 0 3px; color: var(--px-dim); background: var(--px-panel); border: 1px solid var(--px-line); font-size: 10px; line-height: 1.4; }
+.tp .card-head .tag.lux { color: var(--lux); border-color: var(--lux3); }
+.tp .card-head .tag.off { color: var(--off); border-color: var(--off3); }
+.tp .card-head .right { margin-left: auto; display: flex; align-items: baseline; gap: 4px; }
+.tp .card-sum { margin-top: 7px; padding: 6px; color: var(--px-dim); background: var(--px-panel); border-left: 2px solid var(--px-line); }
+.tp .lux .card-sum { border-left-color: var(--lux3); }
+.tp .off .card-sum { border-left-color: var(--off3); }
+.tp .card-sum .l1, .tp .card-sum .l2 { display: flex; align-items: baseline; gap: 4px 6px; flex-wrap: wrap; row-gap: 2px; }
+.tp .card-sum .l1 .n { font-size: 12px; }
+.tp .card-sum .l2 { margin-top: 4px; }
+
+/* 配额条：逐格显示，空格也保留清楚轮廓。 */
+.tp .cells { display: flex; gap: 2px; flex: 1; min-width: 40px; }
+.tp .cells i { flex: 1; height: 8px; background: var(--empty); box-shadow: inset 0 -2px 0 rgba(0, 0, 0, 0.2); }
+.tp .cells i.on { background: var(--c); }
+.tp .quota { display: flex; align-items: center; gap: 6px; margin-top: 5px; white-space: nowrap; }
+.tp .quota .lb { flex: none; color: var(--px-dim); }
+.tp .quota .cells { margin-left: auto; }
+.tp .quota .pc { width: 28px; text-align: right; flex: none; }
+
+/* 模型明细：弱化成数据行，当前最高用量只加一条像素色边。 */
+.tp .models-cap { display: flex; align-items: center; gap: 6px; margin-top: 9px; color: var(--px-dim); font-size: 12px; }
+.tp .models-cap::after { content: ""; flex: 1; height: 1px; background: var(--px-line); }
+.tp .models { list-style: none; margin: 5px 0 0; padding: 0; display: grid; gap: 3px; }
+.tp .models li { display: grid; grid-template-columns: minmax(0, 1fr) max-content max-content; gap: 6px; align-items: center; min-height: 23px; padding: 4px 5px; background: rgba(13, 16, 32, 0.58); border-left: 2px solid transparent; }
+.tp .models li.no-bar { grid-template-columns: minmax(0, 1fr) max-content; }
+.tp .models li.cost { grid-template-columns: minmax(0, 1fr) max-content max-content; gap: 4px; }
+.tp .lux .models li.top { border-left-color: var(--lux); }
+.tp .off .models li.top, .tp .prov .models li.top { border-left-color: var(--off); }
+.tp .models .mc { font-family: "Zpix", "Pixel Arcade", monospace; font-size: 12px; line-height: 1.25; color: var(--lux); text-align: right; }
+.tp .models .mn { font-family: "Zpix", "Pixel Arcade", monospace; font-size: 12px; color: var(--px-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tp .models .mt { font-family: "Zpix", "Pixel Arcade", monospace; font-size: 12px; color: var(--px-dim); text-align: right; }
+.tp .models li.top .mt { color: var(--px-text); }
+
+/* 官方 KEY 下的各家：用色条区分层级，不再每家都套重边框。 */
+.tp .prov { margin-top: 7px; padding: 7px 6px 8px; background: var(--px-bg3); border-left: 2px solid var(--off3); box-shadow: inset 0 1px 0 rgba(150, 159, 186, 0.15); }
+.tp .prov-head { display: flex; align-items: center; gap: 5px; white-space: nowrap; }
+.tp .prov-head > * { flex: none; }
+.tp .prov-head .nm { font-size: 12px; }
+.tp .prov-head .tag { color: var(--off); border-color: var(--off3); }
+.tp .prov-head .right { margin-left: auto; display: flex; align-items: baseline; gap: 6px; min-width: 0; overflow: hidden; justify-content: flex-end; }
+.tp .prov-head .via { overflow: hidden; text-overflow: ellipsis; min-width: 0; color: var(--px-dim); font-size: 12px; }
+.tp .prov-head .bal { color: var(--off2); }
+.tp .prov-head .bal.warn { color: var(--warn); }
+.tp .prov-spend { display: flex; align-items: baseline; gap: 6px; margin-top: 5px; padding-top: 4px; border-top: 1px solid var(--px-line); color: var(--px-dim); font-size: 12px; white-space: nowrap; }
+.tp .prov-spend .spend { margin-left: auto; color: var(--off2); font-size: 12px; }
+.tp .cost-split { display: flex; justify-content: flex-end; gap: 8px; margin-top: 3px; color: var(--px-dim); font-family: "Zpix", "Pixel Arcade", monospace; font-size: 12px; white-space: nowrap; }
+.tp .cost-split span:first-child { color: var(--lux); }
+.tp .prov .quota .lb { width: 52px; }
+.tp .prov .models { margin-top: 6px; gap: 3px; }
+.tp .prov .models .mt { color: var(--px-text); }
+.tp .perr { margin-top: 3px; color: var(--warn); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tp .perr-l { margin-top: 4px; color: var(--px-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* 近 7 天：网格坐标底 + 分段像素柱。 */
+.tp .week { display: grid; grid-template-columns: repeat(7, 1fr); gap: 3px; align-items: end; margin-top: 8px; padding: 6px 4px 4px; height: 66px; border: 1px solid var(--px-line); background-color: var(--px-panel); background-image: repeating-linear-gradient(0deg, transparent 0 9px, rgba(109, 120, 155, 0.18) 9px 10px); }
+.tp .week .day { display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 4px; height: 100%; }
+.tp .week .stack { width: 100%; display: flex; flex-direction: column-reverse; justify-content: flex-start; height: 38px; background: rgba(25, 29, 51, 0.72); box-shadow: 0 0 0 1px var(--px-line); }
+.tp .week .stack i { display: block; width: 100%; background-image: repeating-linear-gradient(0deg, transparent 0 3px, rgba(13, 16, 32, 0.28) 3px 4px); }
+.tp .week .stack .l { background-color: var(--lux); }
+.tp .week .stack .o { background-color: var(--off); }
+.tp .week .dl { color: var(--px-dim); font-size: 12px; line-height: 1; }
+.tp .week .day.today .dl { color: var(--lux2); }
+.tp .week .day.today .stack { box-shadow: 0 0 0 1px var(--lux); }
+
+/* 底部状态与硬阴影按钮。 */
+.tp .tp-grow { flex: 1 1 auto; min-height: 12px; }
+.tp .tp-foot { display: flex; align-items: center; gap: 6px; margin-top: 0; padding-top: 9px; border-top: 2px solid var(--px-line); color: var(--px-dim); white-space: nowrap; }
+.tp .tp-foot .upd { display: flex; align-items: center; gap: 4px; margin-left: auto; overflow: hidden; text-overflow: ellipsis; }
+.tp .foot-dot { flex: none; width: 4px; height: 4px; background: var(--px-line2); }
+.tp .pxbtn { display: inline-flex; align-items: center; gap: 4px; padding: 4px 7px 3px; color: var(--px-text); background: var(--px-bg3); border: 0; border-radius: 0; box-shadow: 0 -2px 0 0 var(--px-line2), 0 2px 0 0 var(--px-line2), -2px 0 0 0 var(--px-line2), 2px 0 0 0 var(--px-line2), 3px 3px 0 0 var(--shadow); font-family: "Zpix", "Pixel CJK", monospace; font-size: 12px; cursor: pointer; }
+.tp .pxbtn:hover:not([disabled]) { color: var(--lux2); background: #2d3452; }
+.tp .pxbtn:active { transform: translate(2px, 2px); box-shadow: 0 -2px 0 0 var(--px-line2), 0 2px 0 0 var(--px-line2), -2px 0 0 0 var(--px-line2), 2px 0 0 0 var(--px-line2); }
+.tp .pxbtn[disabled] { color: var(--px-dim); cursor: default; }
+
+.tp .tp-state { padding: 12px 4px; color: var(--px-dim); flex: 1 0 auto; }
+.tp .tp-state .warnc { display: block; margin-top: 6px; white-space: normal; word-break: break-all; }
+.tp .tp-state .pxbtn { margin-top: 10px; }
+.tp .tp-errors { margin-top: 7px; padding: 5px; color: var(--warn); background: rgba(255, 115, 121, 0.06); border-left: 2px solid var(--warn); white-space: normal; word-break: break-all; }
+
+@keyframes tp-blink { 50% { opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) {
+  .tp .tp-led.busy { animation: none; }
+}

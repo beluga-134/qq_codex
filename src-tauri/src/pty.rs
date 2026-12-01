@@ -1,5 +1,8 @@
 //! 持久 PTY 会话（wsl.exe/登录 shell）：open/write/resize/close 与 shell 候选配置。
 
+use crate::projects::*;
+use crate::terminal_exec::*;
+use crate::types::*;
 use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -12,10 +15,6 @@ use std::thread;
 use std::time::Duration;
 use tauri::ipc::{Channel, Response};
 use tauri::State;
-use crate::projects::*;
-use crate::terminal_exec::*;
-use crate::types::*;
-
 
 /// A live pseudo-terminal. The shell remains attached to this session until
 /// the user explicitly closes it or the shell exits, so cd/env/interactive
@@ -295,7 +294,11 @@ pub(crate) fn pty_open(
 }
 
 #[tauri::command]
-pub(crate) fn pty_write(session_id: u64, data: Vec<u8>, state: State<'_, PtyState>) -> Result<(), String> {
+pub(crate) fn pty_write(
+    session_id: u64,
+    data: Vec<u8>,
+    state: State<'_, PtyState>,
+) -> Result<(), String> {
     if data.is_empty() {
         return Ok(());
     }

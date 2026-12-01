@@ -1,13 +1,12 @@
 //! 项目文件夹路径解析（Windows 盘符/UNC/WSL）、打开器（open-with.json/OneCommander）、便携 project-folders.json 存取与变更监听。
 
+use crate::types::*;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::thread;
 use std::time::{Duration, SystemTime};
 use tauri::Emitter;
-use crate::types::*;
-
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ResolvedProjectFolder {
@@ -43,7 +42,10 @@ pub(crate) fn windows_component_is_valid(component: &str) -> bool {
         && !component.ends_with(' ')
 }
 
-pub(crate) fn normalize_project_components(input: &str, windows_rules: bool) -> Result<Vec<String>, String> {
+pub(crate) fn normalize_project_components(
+    input: &str,
+    windows_rules: bool,
+) -> Result<Vec<String>, String> {
     let mut components = Vec::new();
     for component in input.split(|character| character == '\\' || character == '/') {
         if component.is_empty() || component == "." {
@@ -66,7 +68,9 @@ pub(crate) fn normalize_project_components(input: &str, windows_rules: bool) -> 
     Ok(components)
 }
 
-pub(crate) fn parse_windows_drive_path(input: &str) -> Option<Result<ResolvedProjectFolder, String>> {
+pub(crate) fn parse_windows_drive_path(
+    input: &str,
+) -> Option<Result<ResolvedProjectFolder, String>> {
     let mut characters = input.chars();
     let drive = characters.next()?;
     if characters.next() != Some(':') {
@@ -324,7 +328,9 @@ pub(crate) fn project_shell_target(resolved: &ResolvedProjectFolder) -> ProjectS
     }
 }
 
-pub(crate) fn project_folder_resolution(resolved: ResolvedProjectFolder) -> ProjectFolderResolution {
+pub(crate) fn project_folder_resolution(
+    resolved: ResolvedProjectFolder,
+) -> ProjectFolderResolution {
     ProjectFolderResolution {
         name: resolved.location.name,
         path: resolved.location.path,
@@ -370,7 +376,8 @@ pub(crate) fn folder_opener_config_path() -> Option<PathBuf> {
 pub(crate) fn load_folder_opener() -> Option<FolderOpener> {
     let path = folder_opener_config_path()?;
     let raw = std::fs::read_to_string(&path).ok()?;
-    let config: FolderOpenerConfig = serde_json::from_str(raw.trim_start_matches('\u{FEFF}')).ok()?;
+    let config: FolderOpenerConfig =
+        serde_json::from_str(raw.trim_start_matches('\u{FEFF}')).ok()?;
     config.open_folder_with
 }
 
@@ -379,7 +386,8 @@ pub(crate) fn load_folder_opener() -> Option<FolderOpener> {
 fn load_file_opener(extension: &str) -> Option<FolderOpener> {
     let path = folder_opener_config_path()?;
     let raw = std::fs::read_to_string(&path).ok()?;
-    let config: FolderOpenerConfig = serde_json::from_str(raw.trim_start_matches('\u{FEFF}')).ok()?;
+    let config: FolderOpenerConfig =
+        serde_json::from_str(raw.trim_start_matches('\u{FEFF}')).ok()?;
     let table = config.open_file_with?;
     if !extension.is_empty() {
         if let Some(opener) = table.get(&extension.to_ascii_lowercase()) {
@@ -408,7 +416,10 @@ pub(crate) fn open_file_with_configured_opener(host_path: &str) -> Result<bool, 
 
 /// 用配置的打开器启动项目文件夹；配置是用户显式写的，失败必须报错可见
 #[cfg(target_os = "windows")]
-pub(crate) fn launch_folder_opener(opener: &FolderOpener, project_path: &str) -> Result<(), String> {
+pub(crate) fn launch_folder_opener(
+    opener: &FolderOpener,
+    project_path: &str,
+) -> Result<(), String> {
     let base = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(Path::to_path_buf));
@@ -599,7 +610,9 @@ pub(crate) fn current_wsl_home_directory() -> Result<String, String> {
     std::env::var("HOME").map_err(|_| "无法解析当前用户主目录：未设置 HOME".into())
 }
 
-pub(crate) fn parse_project_folder_for_current_platform(input: &str) -> Result<ResolvedProjectFolder, String> {
+pub(crate) fn parse_project_folder_for_current_platform(
+    input: &str,
+) -> Result<ResolvedProjectFolder, String> {
     parse_project_folder_path_with_wsl_home(input, current_wsl_home_directory)
 }
 
@@ -608,7 +621,10 @@ pub(crate) fn legacy_wsl_home_cache_path(path: &str) -> bool {
 }
 
 #[cfg(target_os = "windows")]
-pub(crate) fn wsl_path_to_windows(path: &str, distribution: Option<&str>) -> Result<String, String> {
+pub(crate) fn wsl_path_to_windows(
+    path: &str,
+    distribution: Option<&str>,
+) -> Result<String, String> {
     let mut command = wsl_command(distribution);
     command.args(["--cd", path, "--exec", "wslpath", "-w", "."]);
     wsl_command_text(command)

@@ -2,8 +2,6 @@
 
 use serde::{Deserialize, Serialize};
 
-
-
 pub(crate) const SELF_ID: &str = "me";
 
 pub(crate) const TERMINAL_ID: &str = "terminal";

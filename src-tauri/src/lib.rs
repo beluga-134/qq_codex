@@ -1,29 +1,32 @@
 //! Retro Messenger 桌面入口：模块组织与 Tauri 应用装配。
 //! 主题模块见同目录文件；本文件只保留模块声明与 run()。
 
+mod applog;
 mod chat;
 mod notes;
 mod projects;
 mod pty;
 mod terminal_exec;
 mod terminal_files;
+mod token_usage;
 mod types;
 
 use chat::{
     bootstrap, create_terminal_contact, execute_terminal, generate_reply, get_conversation,
     mark_read, rename_terminal_contact, send_message, set_presence, ChatStore,
 };
+use notes::{read_notes, write_notes};
 use projects::{
     open_project_folder_in_onecommander, open_project_store_file, parse_project_folder,
     project_store_path, read_project_store, spawn_project_store_watcher, write_project_store,
 };
-use std::sync::Mutex;
-use notes::{read_notes, write_notes};
 use pty::{pty_close, pty_open, pty_resize, pty_write, PtyState};
+use std::sync::Mutex;
 use terminal_files::{
     export_terminal_image, open_terminal_file, read_terminal_image, save_terminal_image,
     stat_terminal_image,
 };
+use token_usage::{token_usage_last, token_usage_snapshot};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -32,6 +35,7 @@ pub fn run() {
 
     tauri::Builder::default()
         .setup(|app| {
+            applog::init(app.handle());
             spawn_project_store_watcher(app.handle().clone());
 
             #[cfg(target_os = "linux")]
@@ -82,21 +86,23 @@ pub fn run() {
             read_notes,
             write_notes,
             mark_read,
-            set_presence
+            set_presence,
+            token_usage_last,
+            token_usage_snapshot,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Retro Messenger");
+        .build(tauri::generate_context!())
+        .expect("error while building Retro Messenger")
+        .run(|_app, _event| {});
 }
-
 
 #[cfg(test)]
 pub(crate) mod tests {
     use crate::chat::*;
-use crate::projects::*;
-use crate::pty::*;
-use crate::terminal_exec::*;
-use crate::terminal_files::*;
-use crate::types::*;
+    use crate::projects::*;
+    use crate::pty::*;
+    use crate::terminal_exec::*;
+    use crate::terminal_files::*;
+    use crate::types::*;
     use std::path::{Path, PathBuf};
 
     #[test]
@@ -559,5 +565,47 @@ use crate::types::*;
         let empty: ProjectStoreFile = serde_json::from_str("{}").unwrap();
         assert!(empty.directories.is_empty());
         assert!(empty.folders.is_empty());
+    }
+
+    // /mnt/<盘符> drvfs 挂载必须转原生盘符路径：UNC 回访会被 Windows 拒绝（PermissionDenied）
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn wsl_drive_mount_maps_to_windows_drive_path() {
+        assert_eq!(
+            resolve_terminal_image_path("/mnt/e/qq_codex/qq_codex/click-test.txt")
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            r"E:\qq_codex\qq_codex\click-test.txt"
+        );
+        assert_eq!(
+            resolve_terminal_image_path("/mnt/c")
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            r"C:"
+        );
+        assert_eq!(wsl_drive_mount_to_windows("/mnt/etc/nginx.conf"), None);
+        assert_eq!(wsl_drive_mount_to_windows("/mnt/e2/x"), None);
+    }
+
+    /// Linux 原生路径继续走 \\wsl.localhost UNC，不受盘符映射影响
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn linux_native_paths_keep_unc_mapping() {
+        assert_eq!(
+            resolve_terminal_image_path("/tmp/demo.png")
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            r"\\wsl.localhost\Ubuntu\tmp\demo.png"
+        );
+        assert_eq!(
+            resolve_terminal_image_path("/home/beluga/图 片/a b.png")
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            r"\\wsl.localhost\Ubuntu\home\beluga\图 片\a b.png"
+        );
     }
 }

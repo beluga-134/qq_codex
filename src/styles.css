@@ -1478,7 +1478,17 @@ svg {
   font-size: 11px;
 }
 
+/* 头像栏第三行：签名文字 */
+.chat-signature-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
 .chat-signature {
+  flex: 0 1 auto;
+  min-width: 0;
   max-width: 100%;
   overflow: hidden;
   color: #3d4f5d;
@@ -2814,3 +2824,4 @@ svg {
     animation-iteration-count: 1 !important;
   }
 }
+

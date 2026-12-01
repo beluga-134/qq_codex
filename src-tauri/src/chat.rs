@@ -1,11 +1,10 @@
 //! 聊天状态核心 ChatStore：演示会话、消息收发、模拟回复、联系人/在线状态命令。
 
+use crate::terminal_exec::*;
+use crate::types::*;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::State;
-use crate::terminal_exec::*;
-use crate::types::*;
-
 
 #[derive(Debug)]
 pub(crate) struct ChatStore {
@@ -579,7 +578,9 @@ pub(crate) fn generate_reply(
 }
 
 #[tauri::command]
-pub(crate) fn create_terminal_contact(state: State<'_, ManagedChatState>) -> Result<Contact, String> {
+pub(crate) fn create_terminal_contact(
+    state: State<'_, ManagedChatState>,
+) -> Result<Contact, String> {
     let mut store = state.lock().map_err(|_| "聊天状态暂时不可用".to_string())?;
     Ok(store.create_terminal_contact())
 }
@@ -604,13 +605,19 @@ pub(crate) fn execute_terminal(
 }
 
 #[tauri::command]
-pub(crate) fn mark_read(contact_id: String, state: State<'_, ManagedChatState>) -> Result<Contact, String> {
+pub(crate) fn mark_read(
+    contact_id: String,
+    state: State<'_, ManagedChatState>,
+) -> Result<Contact, String> {
     let mut store = state.lock().map_err(|_| "聊天状态暂时不可用".to_string())?;
     store.mark_read(&contact_id)
 }
 
 #[tauri::command]
-pub(crate) fn set_presence(presence: String, state: State<'_, ManagedChatState>) -> Result<Contact, String> {
+pub(crate) fn set_presence(
+    presence: String,
+    state: State<'_, ManagedChatState>,
+) -> Result<Contact, String> {
     let mut store = state.lock().map_err(|_| "聊天状态暂时不可用".to_string())?;
     store.set_presence(&presence)
 }

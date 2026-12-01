@@ -1,9 +1,8 @@
 //! 模拟终端命令执行（浏览器预览后端）：命令运行、平台差异、输出截断。
 
+use crate::types::*;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use crate::types::*;
-
 
 pub(crate) fn terminal_working_directory() -> PathBuf {
     if let Ok(project_root) = std::env::var("PROJECT_ROOT") {

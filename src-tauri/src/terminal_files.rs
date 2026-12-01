@@ -1,7 +1,5 @@
 //! 终端文件/图片命令：OSC1337 图片落盘、悬浮预览读取、保存、系统默认程序打开任意文件。
 
-
-
 use std::io::Write;
 
 pub(crate) fn sanitize_terminal_image_name(file_name: &str) -> String {
@@ -64,6 +62,29 @@ pub(crate) fn validated_terminal_image_path(path: &str) -> Result<&str, String> 
 /** WSL POSIX 路径映射到 Windows UNC（默认发行版 Ubuntu），Windows 路径原样返回；
  * 名字带 image 但逻辑通用，任意终端文件路径均可复用 */
 
+/** `/mnt/<盘符>/...`（WSL 对 Windows 驱动器的 drvfs 挂载）映射为 `E:\...` 原生盘符路径；
+ * 其余 Linux 路径返回 None（走 \\wsl.localhost UNC）。驱动器挂载经 9P UNC 回访会被
+ * Windows 拒绝访问（UnauthorizedAccess），必须转回原生盘符路径（同 wslpath -w 行为）。 */
+#[cfg(target_os = "windows")]
+pub(crate) fn wsl_drive_mount_to_windows(path: &str) -> Option<String> {
+    let rest = path.strip_prefix("/mnt/")?;
+    let mut chars = rest.chars();
+    let drive = chars.next()?;
+    if !drive.is_ascii_alphabetic() {
+        return None;
+    }
+    let tail = chars.as_str();
+    if !tail.is_empty() && !tail.starts_with('/') {
+        return None; // /mnt/etc、/mnt/e2 等非单盘符挂载不算
+    }
+    let windows_tail = if tail.is_empty() {
+        String::new()
+    } else {
+        format!("\\{}", tail.trim_start_matches('/').replace('/', "\\"))
+    };
+    Some(format!("{}:{}", drive.to_ascii_uppercase(), windows_tail))
+}
+
 #[cfg(target_os = "windows")]
 pub(crate) fn resolve_terminal_image_path(path: &str) -> Result<std::path::PathBuf, String> {
     if path.starts_with('\\')
@@ -74,6 +95,10 @@ pub(crate) fn resolve_terminal_image_path(path: &str) -> Result<std::path::PathB
         return Ok(std::path::PathBuf::from(path));
     }
     if path.starts_with('/') {
+        // /mnt/e/... 是 drvfs 挂载，UNC 回访 PermissionDenied，先转原生盘符路径
+        if let Some(host) = wsl_drive_mount_to_windows(path) {
+            return Ok(std::path::PathBuf::from(host));
+        }
         return Ok(std::path::PathBuf::from(format!(
             r"\\wsl.localhost\Ubuntu{}",
             path.replace('/', "\\")
@@ -148,16 +173,22 @@ pub(crate) fn open_terminal_file(path: String) -> Result<String, String> {
             Err(error) => return Err(error),
             Ok(false) => {}
         }
-        let spawn = std::process::Command::new("explorer.exe").arg(&host_path).spawn();
+        let spawn = std::process::Command::new("explorer.exe")
+            .arg(&host_path)
+            .spawn();
         spawn.map_err(|e| format!("打开失败：{e}"))?;
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let spawn = std::process::Command::new("xdg-open").arg(&host_path).spawn();
+        let spawn = std::process::Command::new("xdg-open")
+            .arg(&host_path)
+            .spawn();
         spawn.map_err(|e| format!("打开失败：{e}"))?;
     }
     #[cfg(not(target_os = "windows"))]
-    let spawn = std::process::Command::new("xdg-open").arg(&host_path).spawn();
+    let spawn = std::process::Command::new("xdg-open")
+        .arg(&host_path)
+        .spawn();
     Ok(host_path.to_string_lossy().replace('\\', "/"))
 }
 
@@ -189,15 +220,17 @@ pub(crate) struct TerminalImageStat {
 pub(crate) fn stat_terminal_image(path: String) -> Result<TerminalImageStat, String> {
     let path = validated_terminal_image_path(&path)?;
     let host_path = resolve_terminal_image_path(path)?;
-    let meta =
-        std::fs::metadata(&host_path).map_err(|e| format!("读取图片信息失败：{e}"))?;
+    let meta = std::fs::metadata(&host_path).map_err(|e| format!("读取图片信息失败：{e}"))?;
     let mtime_ms = meta
         .modified()
         .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| i64::try_from(d.as_millis()).unwrap_or(0))
         .unwrap_or(0);
-    Ok(TerminalImageStat { mtime_ms, size: meta.len() })
+    Ok(TerminalImageStat {
+        mtime_ms,
+        size: meta.len(),
+    })
 }
 
 pub(crate) fn export_terminal_image_dir() -> std::path::PathBuf {
@@ -253,7 +286,6 @@ pub(crate) fn export_terminal_image(path: String) -> Result<String, String> {
 /// 前端把该路径写入终端流，悬浮路径即可预览。
 #[tauri::command(async)]
 pub(crate) fn save_terminal_image(bytes: Vec<u8>, file_name: String) -> Result<String, String> {
-    
     let file_name = sanitize_terminal_image_name(&file_name);
 
     #[cfg(target_os = "windows")]
