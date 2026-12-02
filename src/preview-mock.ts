@@ -3,7 +3,7 @@
 //! 项目路径解析（给预览里加项目文件夹用）、假终端输出、token 面板的示例数字。
 //! 桌面版一律走 backend.ts 的 invoke，不会碰到这个文件里的东西。
 import type {
-  DayUsage, ModelUsageRow, PeriodData, PeriodId, TokenUsageSnapshot, UsageTotals,
+  AppConfig, DayUsage, ModelUsageRow, PeriodData, PeriodId, TokenUsageSnapshot, UsageTotals,
 } from "./backend";
 import { TERMINAL_CONTACT_ID, type Contact, type ProjectFolderLocation } from "./types";
 
@@ -262,6 +262,8 @@ const period = (id: PeriodId, label: string, lux: UsageTotals, luxModels: ModelU
   off: sum(...zai.map((row) => row.usage), kimi.usage, deepseek.usage),
   totals: sum(lux, ...zai.map((row) => row.usage), kimi.usage, deepseek.usage),
   providerModels: { zai, kimi: [kimi], deepseek: [deepseek] },
+  // 预览里拿日志估算当余额差分的假值
+  balanceSpent: { kimi: { cny: kimi.costCny, partial: false, sinceMs: null }, deepseek: { cny: deepseek.costCny, partial: false, sinceMs: null } },
 });
 const scaledRows = (rows: ModelUsageRow[], k: number): ModelUsageRow[] => rows.map((row) => ({
   ...row, usage: scale(row.usage, k), costCny: row.costCny == null ? null : row.costCny * k,
@@ -294,3 +296,10 @@ export function previewTokenUsage(shiftMs = 0): TokenUsageSnapshot {
     errors: [],
   };
 }
+
+/** 浏览器预览用的 config.json 假数据：跟 Rust 的 AppConfig::default() 一个值 */
+export const previewConfig: AppConfig = {
+  tokenPanel: { background: "#111425", opacity: 1 },
+  aquarium: { enabled: true, background: "#0d1020", opacity: 0.92, fishCount: 3, share: 0.5, snail: false, crab: true },
+  openWith: null,
+};

@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const HISTORY_FILE_NAME: &str = "token-usage.json";
@@ -24,7 +25,11 @@ const SCAN_DAYS: u32 = 7;
 const COLLECT_TIMEOUT: Duration = Duration::from_secs(150);
 /// 台账保留天数；更早的只留每天最后一个点
 const HISTORY_KEEP_FULL_DAYS: u64 = 2;
+/// Kimi / DeepSeek 余额点近 7 天全留：要看出“充值—消费”的交替，只留日末点会把充过值那天的消费算丢
+const BALANCE_KEEP_FULL_DAYS: u64 = 7;
 const HISTORY_KEEP_DAYS: u64 = 30;
+/// 后台定时采集间隔（面板没开也记，余额时间线才连续）
+const COLLECT_INTERVAL: Duration = Duration::from_secs(5 * 60);
 
 // ---------------------------------------------------------------------------
 // 前端要的结构
@@ -157,6 +162,20 @@ pub(crate) struct PeriodData {
     pub off: UsageTotals,
     /// 官 key 各家按模型：key = ProviderSection.id
     pub provider_models: BTreeMap<String, Vec<ModelUsageRow>>,
+    /// Kimi / DeepSeek 按余额时间线差分出来的这段时间消费（元）：key = ProviderSection.id。
+    /// 这两家接口只给余额，这是唯一能覆盖所有渠道（含搜索等按次接口）的口径；智谱走配额接口、OPENLUX 走累计值，不用这个
+    pub balance_spent: BTreeMap<String, BalanceSpent>,
+}
+
+/// 余额差分出来的周期消费
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub(crate) struct BalanceSpent {
+    /// 这段时间余额下降的累计（元）；台账里一个点都没有时为 None
+    pub cny: Option<f64>,
+    /// 基准点落在周期之内（只能算“自 since_ms 起”）
+    pub partial: bool,
+    pub since_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -252,6 +271,9 @@ struct RawOpenlux {
 struct HistoryFile {
     version: u32,
     openlux: Vec<HistoryPoint>,
+    /// Kimi / DeepSeek 每次采集时的余额（元），用来按时间线差分消费
+    kimi: Vec<BalancePoint>,
+    deepseek: Vec<BalancePoint>,
     /// 上一次采集的完整结果：面板刚打开时先把它亮出来，再后台刷新
     last_snapshot: Option<TokenUsageSnapshot>,
 }
@@ -267,6 +289,37 @@ struct HistoryPoint {
     u: f64,
 }
 
+/// Kimi / DeepSeek 的余额采样点：b 是接口返回的余额（元），只会被消费压低、被充值抬高
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+struct BalancePoint {
+    t: u64,
+    d: String,
+    b: f64,
+}
+
+/// 采样点的公共字段，让裁剪能同时处理两种点
+trait PointMeta {
+    fn t(&self) -> u64;
+    fn d(&self) -> &str;
+}
+impl PointMeta for HistoryPoint {
+    fn t(&self) -> u64 {
+        self.t
+    }
+    fn d(&self) -> &str {
+        &self.d
+    }
+}
+impl PointMeta for BalancePoint {
+    fn t(&self) -> u64 {
+        self.t
+    }
+    fn d(&self) -> &str {
+        &self.d
+    }
+}
+
 fn history_file_path() -> Result<PathBuf, String> {
     let exe = std::env::current_exe().map_err(|error| format!("无法定位可执行文件：{error}"))?;
     let directory = exe
@@ -275,8 +328,8 @@ fn history_file_path() -> Result<PathBuf, String> {
     Ok(directory.join(HISTORY_FILE_NAME))
 }
 
-/// 台账版本：1 = 采样点记接口原值（美分），2 = 美元。读到旧版就地把点换成美元
-const HISTORY_VERSION: u32 = 2;
+/// 台账版本：1 = 采样点记接口原值（美分），2 = 美元，3 = 多了 Kimi/DeepSeek 的余额采样点。读到旧版就地把点换成美元
+const HISTORY_VERSION: u32 = 3;
 
 fn load_history() -> HistoryFile {
     let path = match history_file_path() {
@@ -343,25 +396,78 @@ fn window_usd(history: &[HistoryPoint], start_ms: u64, latest: Option<f64>) -> (
     }
 }
 
-/// 近 2 天保留全部点（5 分钟一个），更早的每天只留最后一个点；超过 30 天的丢掉。
-fn trim_history(history: &mut HistoryFile, now_ms: u64) {
-    let two_days_ago = now_ms.saturating_sub(HISTORY_KEEP_FULL_DAYS * 86_400_000);
-    let thirty_days_ago = now_ms.saturating_sub(HISTORY_KEEP_DAYS * 86_400_000);
-    let mut last_of_day: BTreeMap<String, HistoryPoint> = BTreeMap::new();
-    let mut kept: Vec<HistoryPoint> = Vec::new();
-    for point in history.openlux.drain(..) {
-        if point.t < thirty_days_ago {
+/// 从 start_ms 到现在花了多少（余额时间线差分）：以 start_ms 之前的最后一个点为基准，往后只累加“余额下降”的量，
+/// 余额上升当充值跳过、不抵消消费；latest 是接口刚返回的余额（可能还没进台账）。
+/// 台账在周期之内才建的，用最早的点当基准并标记 partial（只能算“自 since_ms 起”）。一个点都没有 → cny 为 None。
+fn window_balance(history: &[BalancePoint], start_ms: u64, latest: Option<f64>) -> BalanceSpent {
+    let mut before_start: Option<&BalancePoint> = None;
+    let mut earliest: Option<&BalancePoint> = None;
+    for point in history {
+        if point.t < start_ms && before_start.map_or(true, |current| current.t <= point.t) {
+            before_start = Some(point);
+        }
+        if earliest.map_or(true, |current| current.t > point.t) {
+            earliest = Some(point);
+        }
+    }
+    let (base, partial) = match (before_start, earliest) {
+        (Some(base), _) => (base, false),
+        (None, Some(base)) => (base, true),
+        (None, None) => return BalanceSpent::default(),
+    };
+    let mut spent = 0.0;
+    let mut prev = base.b;
+    let mut reached = false;
+    for point in history {
+        if !reached {
+            if std::ptr::eq(point, base) {
+                reached = true;
+            }
             continue;
         }
-        if point.t >= two_days_ago {
+        if point.b < prev {
+            spent += prev - point.b;
+        }
+        prev = point.b;
+    }
+    if let Some(latest) = latest {
+        if latest < prev {
+            spent += prev - latest;
+        }
+    }
+    BalanceSpent {
+        cny: Some(spent),
+        partial,
+        since_ms: partial.then_some(base.t),
+    }
+}
+
+/// 采样点裁剪：近 keep_full_days 天保留全部点，更早的每天只留最后一个；超过 30 天的丢掉
+fn trim_points<T: PointMeta + Clone>(points: &mut Vec<T>, keep_full_days: u64, now_ms: u64) {
+    let full_before = now_ms.saturating_sub(keep_full_days * 86_400_000);
+    let thirty_days_ago = now_ms.saturating_sub(HISTORY_KEEP_DAYS * 86_400_000);
+    let mut last_of_day: BTreeMap<String, T> = BTreeMap::new();
+    let mut kept: Vec<T> = Vec::new();
+    for point in points.drain(..) {
+        if point.t() < thirty_days_ago {
+            continue;
+        }
+        if point.t() >= full_before {
             kept.push(point);
             continue;
         }
-        last_of_day.insert(point.d.clone(), point);
+        last_of_day.insert(point.d().to_string(), point);
     }
     kept.extend(last_of_day.into_values());
-    kept.sort_by_key(|point| point.t);
-    history.openlux = kept;
+    kept.sort_by_key(|point| point.t());
+    *points = kept;
+}
+
+/// OPENLUX 近 2 天全留；Kimi/DeepSeek 余额点近 7 天全留；更早的每天只留最后一个
+fn trim_history(history: &mut HistoryFile, now_ms: u64) {
+    trim_points(&mut history.openlux, HISTORY_KEEP_FULL_DAYS, now_ms);
+    trim_points(&mut history.kimi, BALANCE_KEEP_FULL_DAYS, now_ms);
+    trim_points(&mut history.deepseek, BALANCE_KEEP_FULL_DAYS, now_ms);
     history.version = HISTORY_VERSION;
 }
 
@@ -619,6 +725,15 @@ fn build_period(
     let (usd, partial) = window_usd(&history.openlux, api_start_ms, raw.openlux.total_usd);
     period.lux_api_usd = usd.map(|value| value.max(0.0));
     period.lux_api_partial = partial;
+    // Kimi / DeepSeek：余额时间线差分（所有渠道的真实消费）；智谱、OPENLUX 不走这里
+    period.balance_spent.insert(
+        "kimi".into(),
+        window_balance(&history.kimi, api_start_ms, raw.kimi.available_balance),
+    );
+    period.balance_spent.insert(
+        "deepseek".into(),
+        window_balance(&history.deepseek, api_start_ms, raw.deepseek.total_balance),
+    );
     period
 }
 
@@ -692,7 +807,11 @@ pub(crate) async fn token_usage_last() -> Result<Option<TokenUsageSnapshot>, Str
     .map_err(|error| format!("token 面板读取台账任务异常：{error}"))?
 }
 
+/// 采集锁：面板刷新和后台定时采集可能同时来，不锁的话各自读台账再各自写，后写的把先写的点盖掉
+static COLLECT_LOCK: Mutex<()> = Mutex::new(());
+
 fn collect_snapshot() -> Result<TokenUsageSnapshot, String> {
+    let _guard = COLLECT_LOCK.lock();
     let raw = run_collector()?;
     let now_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -707,6 +826,21 @@ fn collect_snapshot() -> Result<TokenUsageSnapshot, String> {
             u: total,
         });
     }
+    // Kimi / DeepSeek 记余额点（接口没给数就不记）
+    if let Some(balance) = raw.kimi.available_balance {
+        history.kimi.push(BalancePoint {
+            t: now_ms,
+            d: raw.today.clone(),
+            b: balance,
+        });
+    }
+    if let Some(balance) = raw.deepseek.total_balance {
+        history.deepseek.push(BalancePoint {
+            t: now_ms,
+            d: raw.today.clone(),
+            b: balance,
+        });
+    }
     let mut snapshot = build_snapshot(&raw, &history);
     snapshot.updated_at_ms = now_ms;
     trim_history(&mut history, now_ms);
@@ -715,6 +849,17 @@ fn collect_snapshot() -> Result<TokenUsageSnapshot, String> {
         snapshot.errors.push(error);
     }
     Ok(snapshot)
+}
+
+/// 后台定时采集：面板没开也每 5 分钟记一次，Kimi/DeepSeek 的余额时间线才连续；启动先采一次
+pub(crate) fn spawn_background_collector() {
+    std::thread::Builder::new()
+        .name("token-usage-collector".into())
+        .spawn(|| loop {
+            let _ = collect_snapshot();
+            std::thread::sleep(COLLECT_INTERVAL);
+        })
+        .ok();
 }
 
 fn run_collector() -> Result<RawSnapshot, String> {
@@ -933,6 +1078,88 @@ mod tests {
         assert_eq!(window_usd(&history, 5_000, None), (None, false));
     }
 
+    /// (时刻, 余额) → 余额点；d 按天编号，裁剪测试靠它分天
+    fn balance_points(items: &[(u64, f64)]) -> Vec<BalancePoint> {
+        items
+            .iter()
+            .map(|(t, b)| BalancePoint {
+                t: *t,
+                d: (t / 86_400_000).to_string(),
+                b: *b,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn window_balance_sums_only_drops_and_skips_topups() {
+        // 10 → 8（花 2）→ 15（充 7）→ 13（花 2）→ 12.5（花 0.5）；latest 12 再花 0.5
+        let history = balance_points(&[
+            (0, 10.0),
+            (1_000, 8.0),
+            (2_000, 15.0),
+            (3_000, 13.0),
+            (4_000, 12.5),
+        ]);
+        let spent = window_balance(&history, 500, Some(12.0));
+        assert_eq!(
+            (spent.cny, spent.partial, spent.since_ms),
+            (Some(5.0), false, None)
+        );
+    }
+
+    #[test]
+    fn window_balance_falls_back_to_earliest_point_and_flags_partial() {
+        let history = balance_points(&[(1_000, 10.0), (2_000, 9.0)]);
+        let spent = window_balance(&history, 0, None);
+        assert_eq!(
+            (spent.cny, spent.partial, spent.since_ms),
+            (Some(1.0), true, Some(1_000))
+        );
+        assert_eq!(window_balance(&[], 0, Some(5.0)).cny, None);
+    }
+
+    #[test]
+    fn window_balance_treats_topup_as_no_spend() {
+        // 窗口内只充值、没消费；latest 跟最后一个点一样，不重复算
+        let history = balance_points(&[(0, 10.0), (1_000, 20.0)]);
+        let spent = window_balance(&history, 500, Some(20.0));
+        assert_eq!((spent.cny, spent.partial), (Some(0.0), false));
+    }
+
+    #[test]
+    fn balance_points_keep_seven_full_days_but_openlux_only_two() {
+        let mut history = HistoryFile::default();
+        let now = 100 * 86_400_000;
+        let day = |t: u64| now - t * 86_400_000;
+        // 8 天前同一天两个点（只留最后一个）、6/3 天前各一个（全留）、1 天前 + 今天（全留）
+        history.kimi = balance_points(&[
+            (day(8), 1.0),
+            (day(8) + 60_000, 2.0),
+            (day(6), 3.0),
+            (day(3), 4.0),
+            (day(1), 5.0),
+            (now, 6.0),
+        ]);
+        trim_history(&mut history, now);
+        let kept: Vec<f64> = history.kimi.iter().map(|p| p.b).collect();
+        assert_eq!(kept, vec![2.0, 3.0, 4.0, 5.0, 6.0]);
+        // 同样的点给 OPENLUX：3 天前的两个只留最后一个，近 2 天全留
+        let hist = |t: u64, u: f64| HistoryPoint {
+            t,
+            d: (t / 86_400_000).to_string(),
+            u,
+        };
+        history.openlux = vec![
+            hist(day(3), 1.0),
+            hist(day(3) + 60_000, 2.0),
+            hist(day(1), 3.0),
+            hist(now, 4.0),
+        ];
+        trim_history(&mut history, now);
+        let kept: Vec<f64> = history.openlux.iter().map(|p| p.u).collect();
+        assert_eq!(kept, vec![2.0, 3.0, 4.0]);
+    }
+
     #[test]
     fn old_history_in_cents_is_migrated_to_usd() {
         let mut history = HistoryFile {
@@ -950,6 +1177,7 @@ mod tests {
                 },
             ],
             last_snapshot: None,
+            ..Default::default()
         };
         migrate_history(&mut history);
         assert_eq!(history.version, HISTORY_VERSION);
@@ -1091,6 +1319,7 @@ mod tests {
                 u: 5060.0,
             }],
             last_snapshot: None,
+            ..Default::default()
         };
         let snapshot = build_snapshot(&raw, &history);
         assert_eq!(snapshot.week.len(), 7);

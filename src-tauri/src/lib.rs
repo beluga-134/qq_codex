@@ -2,6 +2,7 @@
 //! 主题模块见同目录文件；本文件只保留模块声明与 run()。
 
 mod applog;
+mod config;
 mod contacts;
 mod notes;
 mod projects;
@@ -10,6 +11,7 @@ mod terminal_files;
 mod token_usage;
 mod types;
 
+use config::{get_config, spawn_config_watcher, ConfigState};
 use contacts::{
     bootstrap, create_terminal_contact, rename_terminal_contact, set_presence, ContactStore,
 };
@@ -33,8 +35,24 @@ pub fn run() {
 
     tauri::Builder::default()
         .setup(|app| {
+            use tauri::Manager;
             applog::init(app.handle());
             spawn_project_store_watcher(app.handle().clone());
+
+            // exe 同目录 config.json：缺了就生成默认一份，读进内存，之后盯着文件改动热重载
+            if let Err(error) = config::ensure_default_config_file() {
+                eprintln!("{error}");
+            }
+            {
+                let state = app.state::<Mutex<ConfigState>>();
+                let locked = state.lock();
+                if let Ok(mut guard) = locked {
+                    config::reload_into(&mut guard);
+                }
+            }
+            spawn_config_watcher(app.handle().clone());
+            // token 面板后台定时采集（面板没开也记，Kimi/DeepSeek 余额时间线才连续）
+            token_usage::spawn_background_collector();
 
             #[cfg(target_os = "linux")]
             {
@@ -57,9 +75,11 @@ pub fn run() {
             Ok(())
         })
         .manage(Mutex::new(ContactStore::new()))
+        .manage(Mutex::new(ConfigState::default()))
         .manage(PtyState::default())
         .invoke_handler(tauri::generate_handler![
             bootstrap,
+            get_config,
             create_terminal_contact,
             rename_terminal_contact,
             parse_project_folder,

@@ -32,6 +32,7 @@
 |---|---|---|
 | token_usage.rs | 1150 | 「最近」栏目 token 面板数据面：openlux 累计值差分台账（token-usage.json）、原始数据→前端结构；采集脚本经 wsl.exe 跑 python3 |
 | token_usage_collector.py | 381 | 上面那个 python3 脚本的本体，`include_str!` 嵌进 exe；扫 ~/.pi/agent 会话日志 + 打 4 家接口，stdout 一行 JSON |
+| config.rs | 340 | exe 同目录 `config.json`：token 面板底色/透明度、左栏鱼缸（开关/底色/透明度/鱼数/占高比例 share）、文件打开方式 `openWith`（缺节回落旧 `open-with.json`）；缺文件生成默认一份，1.5s 轮询 mtime 热重载并广播 `config-changed`，写坏时保留上一份能用的 |
 | projects.rs | 805 | 项目文件夹全链路：Windows 盘符 / UNC(\\wsl.localhost\分布版) / WSL home 相对路径的解析与规范化；OneCommander/配置化开文件夹 |
 | lib.rs | 506 | 装配：Builder/生命周期、invoke_handler 命令注册表、ContactStore/PtyState 管理、项目存储热重载 watcher；另 ~400 行是 tests 模块 |
 | pty.rs | 379 | PTY 会话表（HashMap<id,Session>）：open/write/resize/close；wsl.exe + WSLENV 注入；kill_all 于 Drop |
@@ -41,7 +42,7 @@
 | types.rs | 86 | 共享序列化类型 |
 | notes.rs | 51 | exe 同目录 notes.json 读写 |
 
-命令面（invoke_handler，28 个）：bootstrap / create_terminal_contact / rename_terminal_contact / set_presence / pty_* / parse_project_folder / project_store_* / notes_* / terminal 图片与文件命令 / token_usage_*。
+命令面（invoke_handler，29 个）：bootstrap / get_config / create_terminal_contact / rename_terminal_contact / set_presence / pty_* / parse_project_folder / project_store_* / notes_* / terminal 图片与文件命令 / token_usage_*。
 
 ## 3. 前端（src/，共 ~8500 行）
 
@@ -51,6 +52,9 @@
 | main.ts | 2189 | UI 装配 + ~100 函数：联系人列表渲染、项目目录管理、缩放/窗口状态、各对话框。⚠ 唯一巨石（项目文件夹 UI 层 29 个函数可拆） |
 | terminal.ts | 1713 | 终端子系统：workspace/pane 生命周期、分屏布局树、xterm 挂载与 fit、PTY 字节流队列、OSC 图片提取器、图片悬浮预览、AI 活动检测 |
 | token-usage.ts/.css | 574 | 「最近」栏目像素风 token 面板 |
+| aquarium.ts/.css | 1420 | 左栏下半部分的鱼缸（**只在「好友」页显示**，群组/最近收起、列表占满，main.ts `setTab` 调 `setAquariumWanted`）：模型照搬 cyber-aquarium（MIT）并扩种，30fps Canvas 2D，纯装饰。`#roster-body` = 联系人 + 7px 玻璃分割条 + `#aq-pane` 鱼缸，鱼缸高度 = `share`×(容器高−7px)；太矮（<8 行）/太窄（<12 格）整体收起；底色深浅自动切亮色/压深两套用色。内容：鱼 9 种（外形/配色/习性各不同，河豚会鼓、斗鱼护地盘、灯鱼群游、清道夫贴底）、水草 5 种 + 浮萍、石头/沉木（静态层离屏画一次）、陶罐/宝箱/气石/潜水员/加热棒/温度计/螺/螃蟹（字符画）、水面光束、沙面波光；鱼按像素平滑滑行，追食/跟光标够近就停住不翻面。光影/材质（12-02）：水体越深越暗、水面反光带、光束顶亮渐隐+呼吸、沙面焦散光斑、鱼/装饰落在沙上的影子、玻璃壁高光、CSS 暗角；沙面受光/沙粒、石头沉木带投影与受光面。动作（12-02）：鱼尾摆（频率跟速度）、慢起伏、巡游冲一下滑一下、掉头压扁弹开、受惊发抖；撒食有涟漪、气泡加速上升并带微光 |
+| app-config.ts | 45 | `config.json` 的前端一侧：启动拉一次、监听 `config-changed` 再拉；分发到 token 面板底色和鱼缸 |
+| color.ts | 40 | #rrggbb→rgba、混色、亮度（面板和鱼缸共用） |
 | backend.ts | 299 | 全部 Tauri invoke 的类型化包装 + IPC 结果类型；前端唯一 IPC 出口 |
 | preview-mock.ts | 296 | 浏览器预览（vite dev，没 Tauri）的内存假数据：自己的资料、默认终端、项目路径解析、假终端输出、token 示例数字。桌面版不碰 |
 | project-store.ts | 255 | project-folders.json 的解析/序列化/缓存 |
@@ -75,6 +79,14 @@ project-folders.json ─热重载→ 前端 contact 注册
 点开 → parse_project_folder_path(盘符/UNC/WSL路径解析)
      → ProjectShellTarget{distribution, wsl_path}
      → pty open: wsl.exe -d <dist> --cd <path>   （cwd 一个参数，防注入）
+```
+
+**外观配置（不用重新编译）**
+```
+exe 同目录 config.json ──启动读进内存──→ get_config ──→ 前端 app-config.ts
+        │                                   ↓
+        └─1.5s 轮询 mtime，变了就重读并 emit config-changed─→ 面板底色 / 鱼缸立即换
+openWith 节只给 Rust 用（点开文件/文件夹时现读），缺节回落旧 open-with.json
 ```
 
 **会话命名（pi 侧）**：裸 `pi` 启动 → 扩展 `~/.pi/agent/extensions/auto-session-name.ts`

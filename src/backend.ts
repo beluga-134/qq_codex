@@ -11,7 +11,7 @@ import {
   type ProjectFolderLocation,
 } from "./types";
 import {
-  normalizeTerminalName, previewActiveContactId, previewContacts, previewCreateTerminalContact,
+  normalizeTerminalName, previewActiveContactId, previewContacts, previewConfig, previewCreateTerminalContact,
   previewTokenUsage, previewUser, resolvePreviewProjectFolder,
 } from "./preview-mock";
 
@@ -105,6 +105,8 @@ export interface PeriodData {
   off: UsageTotals;
   /** 官 key 各家按模型：key = ProviderSection.id */
   providerModels: Record<string, ModelUsageRow[]>;
+  /** Kimi / DeepSeek 按余额时间线差分的这段时间消费（元）：key = ProviderSection.id；cny 为 null = 台账还没点 */
+  balanceSpent: Record<string, { cny: number | null; partial: boolean; sinceMs: number | null }>;
 }
 
 export interface DayUsage {
@@ -123,6 +125,51 @@ export interface TokenUsageSnapshot {
   providers: ProviderSection[];
   week: DayUsage[];
   errors: string[];
+}
+
+// ---- exe 同目录 config.json（改完不用重新编译，保存即热重载） ----
+
+/** 一块底色：十六进制颜色 + 不透明度（1 = 不透明） */
+export interface SurfaceStyle {
+  background: string;
+  opacity: number;
+}
+
+export interface AquariumConfig extends SurfaceStyle {
+  enabled: boolean;
+  /** 1~8 */
+  fishCount: number;
+  /** 占左栏列表区的高度比例，0.1~0.9 */
+  share: number;
+  snail: boolean;
+  crab: boolean;
+}
+
+/** 打开器：exe 路径 + 参数模板（`{path}` 占位） */
+export interface OpenWithEntry {
+  exe: string;
+  args?: string[];
+}
+
+export interface OpenWithConfig {
+  openFolderWith?: OpenWithEntry | null;
+  /** 键是小写扩展名（".md"）或 "default" */
+  openFileWith?: Record<string, OpenWithEntry> | null;
+}
+
+export interface AppConfig {
+  tokenPanel: SurfaceStyle;
+  aquarium: AquariumConfig;
+  /** 没写 = Rust 回落读旧 open-with.json */
+  openWith?: OpenWithConfig | null;
+}
+
+export interface ConfigResponse {
+  config: AppConfig;
+  /** config.json 的完整路径 */
+  path: string;
+  /** 文件写坏时的说明；正常 null */
+  error: string | null;
 }
 
 function isTauri(): boolean {
@@ -295,5 +342,11 @@ export const backend = {
   async tokenUsageLast(): Promise<TokenUsageSnapshot | null> {
     if (isTauri()) return invoke<TokenUsageSnapshot | null>("token_usage_last");
     return previewTokenUsage(60_000);
+  },
+
+  /** exe 同目录 config.json 的现行内容（Rust 已夹好范围） */
+  async getConfig(): Promise<ConfigResponse> {
+    if (isTauri()) return invoke<ConfigResponse>("get_config");
+    return { config: previewConfig, path: "", error: null };
   },
 };

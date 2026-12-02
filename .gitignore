@@ -15,6 +15,7 @@ formal*.exe
 .pi/
 notes.json
 open-with.json
+config.json
 logs/
 resume.json
 click-test.txt

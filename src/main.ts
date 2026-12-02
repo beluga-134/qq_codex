@@ -7,6 +7,8 @@ import "@xterm/xterm/css/xterm.css";
 import { backend, type ProjectStore } from "./backend";
 import { initNotesPane, loadNotesForContact } from "./notes";
 import { prefetchTokenUsage, renderTokenUsagePane, setTokenUsageAutoRefresh } from "./token-usage";
+import { initAquarium, setAquariumWanted } from "./aquarium";
+import { initAppConfig } from "./app-config";
 import {
   PROJECT_STORE_CHANGED_EVENT, projectDirectories, projectFolders,
   parseProjectDirectoriesValue, parseProjectFoldersValue, serializeProjectStoreData,
@@ -268,7 +270,12 @@ appRoot.innerHTML = `
           <button class="roster-tab" role="tab" data-tab="recent" aria-selected="false">最近</button>
         </div>
 
-        <div class="contact-list" id="contact-list" role="listbox" aria-label="联系人"></div>
+        <!-- 联系人（上）+ 玻璃分割条 + 鱼缸（下，占 --aq-share）；鱼缸见 aquarium.ts，比例/底色在 config.json -->
+        <div class="roster-body" id="roster-body">
+          <div class="contact-list" id="contact-list" role="listbox" aria-label="联系人"></div>
+          <div class="aq-divider" aria-hidden="true"></div>
+          <div class="aq-pane" id="aq-pane"><canvas class="aq-canvas" id="aq-canvas" aria-hidden="true"></canvas></div>
+        </div>
 
         <div class="roster-tools">
           <button class="tool-button" id="new-message" title="新建消息" aria-label="新建消息">${icon("MailPlus", 15)}</button>
@@ -1600,6 +1607,8 @@ function setTab(tab: RosterTab): void {
   query<HTMLButtonElement>("#add-contact").hidden = projectMode || tokenMode;
   // 面板只在「最近」显示期间自动刷新，切走就停
   setTokenUsageAutoRefresh(tokenMode);
+  // 鱼缸只在「好友」下面留，群组/最近收起让列表占满
+  setAquariumWanted(!projectMode && !tokenMode);
   renderContacts();
 }
 
@@ -2145,6 +2154,7 @@ setTerminalHooks({
 async function start(): Promise<void> {
   refreshIcons();
   bindEvents();
+  initAquarium(query("#roster-body"), query("#aq-pane"), query<HTMLCanvasElement>("#aq-canvas"));
   if (isTauriRuntime()) {
     void listen(PROJECT_STORE_CHANGED_EVENT, () => {
       void handleProjectStoreChange();
@@ -2178,6 +2188,8 @@ async function start(): Promise<void> {
     updateSendState();
     refreshIcons();
     activeTerminalPane()?.terminal.focus();
+    // exe 同目录 config.json：token 面板底色、标题栏鱼缸的开关/底色/鱼数；之后改文件保存即生效
+    await initAppConfig();
   } catch (error) {
     query("#connection-status").textContent = "连接失败";
     showToast(error instanceof Error ? error.message : "应用初始化失败");

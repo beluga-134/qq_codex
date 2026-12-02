@@ -1,7 +1,8 @@
-//! 项目文件夹路径解析（Windows 盘符/UNC/WSL）、打开器（open-with.json/OneCommander）、便携 project-folders.json 存取与变更监听。
+//! 项目文件夹路径解析（Windows 盘符/UNC/WSL）、打开器（config.json 的 openWith 节 → 旧 open-with.json → OneCommander）、
+//! 便携 project-folders.json 存取与变更监听。
 
 use crate::types::*;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::thread;
@@ -345,26 +346,26 @@ pub(crate) fn project_folder_resolution(
 
 pub(crate) const FOLDER_OPENER_CONFIG_FILE: &str = "open-with.json";
 
-/// `open-with.json` 的 `openFolderWith` 节；文件缺失/损坏/缺节时静默回落 OneCommander
-#[derive(Debug, Clone, Deserialize)]
+/// 打开器一条配置（config.json 的 `openWith` 节 / 旧 `open-with.json`）；文件缺失/损坏/缺节时静默回落 OneCommander
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct FolderOpener {
     /// 打开器 exe 路径；相对路径相对本 exe 所在目录解析（便携迁移）
-    exe: String,
+    pub(crate) exe: String,
     /// 参数模板，`{path}` 占位符替换为项目 Windows 路径；缺省为 ["{path}"]
     #[serde(default)]
-    args: Vec<String>,
+    pub(crate) args: Vec<String>,
 }
 
-#[derive(Debug, Clone, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct FolderOpenerConfig {
     #[serde(default)]
-    open_folder_with: Option<FolderOpener>,
+    pub(crate) open_folder_with: Option<FolderOpener>,
     /// 终端点击文件路径的指定打开器：键为小写扩展名（如 ".md"）或 "default"，
     /// 值与 openFolderWith 同构；未命中/未配置回落系统默认关联程序
     #[serde(default)]
-    open_file_with: Option<std::collections::HashMap<String, FolderOpener>>,
+    pub(crate) open_file_with: Option<std::collections::HashMap<String, FolderOpener>>,
 }
 
 pub(crate) fn folder_opener_config_path() -> Option<PathBuf> {
@@ -372,23 +373,30 @@ pub(crate) fn folder_opener_config_path() -> Option<PathBuf> {
     exe.parent().map(|dir| dir.join(FOLDER_OPENER_CONFIG_FILE))
 }
 
-/// 读 exe 同目录 open-with.json；任何失败（缺文件/坏 JSON/缺节）都返回 None → 走 OneCommander
-pub(crate) fn load_folder_opener() -> Option<FolderOpener> {
+/// 打开方式配置的来源：先看 exe 同目录 `config.json` 的 `openWith` 节（两节都空也算没配），
+/// 没有再读旧 `open-with.json`；两处都读不到返回 None
+fn opener_config_from_files() -> Option<FolderOpenerConfig> {
+    if let Ok(Some(config)) = crate::config::read_config_file() {
+        if let Some(open_with) = config.open_with {
+            if open_with.open_folder_with.is_some() || open_with.open_file_with.is_some() {
+                return Some(open_with);
+            }
+        }
+    }
     let path = folder_opener_config_path()?;
     let raw = std::fs::read_to_string(&path).ok()?;
-    let config: FolderOpenerConfig =
-        serde_json::from_str(raw.trim_start_matches('\u{FEFF}')).ok()?;
-    config.open_folder_with
+    serde_json::from_str(raw.trim_start_matches('\u{FEFF}')).ok()
+}
+
+/// 读打开器配置；任何失败（缺文件/坏 JSON/缺节）都返回 None → 走 OneCommander
+pub(crate) fn load_folder_opener() -> Option<FolderOpener> {
+    opener_config_from_files()?.open_folder_with
 }
 
 /// 按文件扩展名找 openFileWith 配置的打开器：先精确匹配 ".md" 等小写扩展名键，
 /// 无则查 "default" 键；都没有返回 None（调用方回落系统默认关联程序）。
 fn load_file_opener(extension: &str) -> Option<FolderOpener> {
-    let path = folder_opener_config_path()?;
-    let raw = std::fs::read_to_string(&path).ok()?;
-    let config: FolderOpenerConfig =
-        serde_json::from_str(raw.trim_start_matches('\u{FEFF}')).ok()?;
-    let table = config.open_file_with?;
+    let table = opener_config_from_files()?.open_file_with?;
     if !extension.is_empty() {
         if let Some(opener) = table.get(&extension.to_ascii_lowercase()) {
             return Some(opener.clone());

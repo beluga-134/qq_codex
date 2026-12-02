@@ -9,10 +9,30 @@ import {
   type PeriodData,
   type PeriodId,
   type ProviderSection,
+  type SurfaceStyle,
   type TokenUsageSnapshot,
 } from "./backend";
+import { clamp01, mix, normalizeHex, rgba } from "./color";
 
 const REFRESH_MS = 5 * 60 * 1000;
+
+// ---- 底色 / 透明度：来自 exe 同目录 config.json 的 tokenPanel 节，面板每次重建都套一遍 ----
+let panelStyle: SurfaceStyle | null = null;
+
+/** config.json 的 tokenPanel 节（#rrggbb + 0~1）；不调就用 token-usage.css 里的默认色 */
+export function setTokenPanelStyle(style: SurfaceStyle): void {
+  panelStyle = { background: normalizeHex(style.background, "#111425"), opacity: clamp01(style.opacity) };
+}
+
+/** --px-bg 铺底，--px-bg2/--px-bg3 是卡片的浅一档，--px-panel 是更深的内框：同色派生，透明度一致 */
+function applyPanelStyle(panel: HTMLElement): void {
+  if (!panelStyle) return;
+  const { background, opacity } = panelStyle;
+  panel.style.setProperty("--px-bg", rgba(background, opacity));
+  panel.style.setProperty("--px-bg2", rgba(mix(background, "#ffffff", 0.06), opacity));
+  panel.style.setProperty("--px-bg3", rgba(mix(background, "#ffffff", 0.14), opacity));
+  panel.style.setProperty("--px-panel", rgba(mix(background, "#000000", 0.35), opacity));
+}
 const PERIOD_STORAGE_KEY = "oicq-token-period";
 const PERIODS: ReadonlyArray<{ id: PeriodId; label: string }> = [
   { id: "today", label: "今日" },
@@ -121,12 +141,13 @@ function currentPeriod(s: TokenUsageSnapshot): PeriodData {
 
 function emptyPeriod(): PeriodData {
   const zero = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, calls: 0, costUsd: null, costRatio: null, costGroup: null, peakCny: null, offPeakCny: null };
-  return { id: periodId, label: "", totals: zero, lux: zero, luxModels: [], luxModelsCostCny: null, luxApiUsd: null, luxApiPartial: false, off: zero, providerModels: {} };
+  return { id: periodId, label: "", totals: zero, lux: zero, luxModels: [], luxModelsCostCny: null, luxApiUsd: null, luxApiPartial: false, off: zero, providerModels: {}, balanceSpent: {} };
 }
 
 function buildPanel(): HTMLElement {
   const panel = document.createElement("div");
   panel.className = "tp";
+  applyPanelStyle(panel);
   if (!snapshot) {
     panel.innerHTML = `<div class="tp-state">${loading ? "加载中" : "暂无数据"}${failure ? `<span class="warnc">! ${escapeHtml(failure)}</span>` : ""}<button type="button" class="pxbtn" ${loading ? "disabled" : ""}>${icon("refresh", "var(--px-text)")}重试</button></div>`;
     panel.querySelector(".pxbtn")?.addEventListener("click", () => void refreshTokenUsage());
@@ -236,11 +257,17 @@ function providerBlock(provider: ProviderSection, p: PeriodData, now: number): s
     const warn = provider.available === false || provider.balanceCny < 0;
     right.push(`<span class="dim">余额</span><span class="n bal${warn ? " warn" : ""}" title="${provider.available === false ? "接口说这把 key 不能用（欠费或被停）" : "接口返回的当前余额，不是本周期消费"}">${fmtY(provider.balanceCny)}</span>`);
   }
-  const spend = provider.id === "zai" ? "" : `<div class="prov-spend" title="${escapeHtml(officialCostNote(provider.id, models))}"><span>${escapeHtml(p.label)}消费估算</span><span class="n spend">${costCny == null ? models.length ? "价目未收录" : "--" : `≈${fmtY(costCny)}`}</span></div>${provider.id === "deepseek" && hasCost ? `<div class="cost-split" title="按每条请求的北京时间分档；高峰：工作日 9–12、14–18（法定节假日除外），其余为空闲"><span>高峰 ≈¥${peakCny.toFixed(2)}</span><span>空闲 ≈¥${offPeakCny.toFixed(2)}</span></div>` : ""}`;
+  // Kimi / DeepSeek：消费 = 余额时间线差分（所有渠道的真实值，不带 ≈）；台账刚开始记时标“自 HH:mm 起”
+  const byBalance = provider.id === "kimi" || provider.id === "deepseek";
+  const spent = p.balanceSpent?.[provider.id];
+  const spentText = !byBalance ? ""
+    : spent?.cny == null ? "--"
+    : `${fmtY(spent.cny)}${spent.partial ? `<span class="dim" title="${escapeHtml(p.label)}的基准点落在周期里，只算得出自这以后">（自 ${fmtReset(spent.sinceMs ?? 0, now)} 起）</span>` : ""}`;
+  const spend = provider.id === "zai" ? "" : `<div class="prov-spend" title="${escapeHtml(byBalance ? balanceNote(provider.id, spent, p) : officialCostNote(provider.id, models))}"><span>${escapeHtml(p.label)}消费${byBalance ? "" : "估算"}</span><span class="n spend">${byBalance ? spentText : costCny == null ? models.length ? "价目未收录" : "--" : `≈${fmtY(costCny)}`}</span></div>${provider.id === "deepseek" && hasCost ? `<div class="cost-split" title="按本地会话日志里每条请求的北京时间分档，只含模型调用；高峰：工作日 9–12、14–18（法定节假日除外），其余为空闲"><span>高峰 ≈¥${peakCny.toFixed(2)}</span><span>空闲 ≈¥${offPeakCny.toFixed(2)}</span></div>` : ""}`;
   const quotas = provider.quotas.map((q) => `<div class="quota" title="${q.current} / ${q.limit} 额度点${q.resetAtMs != null ? `，${fmtReset(q.resetAtMs, now)} 重置` : ""}"><span class="lb">${escapeHtml(q.label)}</span>${cells(q.percentage / 100, "--off")}<span class="n pc">${pct(q.percentage)}</span></div>`).join("");
-  const rows = models.length > 1 ? `<div class="models-cap" title="本地会话日志；官方 key 费用按逐请求峰谷价估算">按模型</div>${modelRows(models, provider.id !== "zai", provider.id)}` : "";
+  const rows = models.length > 1 ? `<div class="models-cap" title="本地会话日志 × 价目，只含模型调用（不含搜索等按次接口）；${byBalance ? "总消费以上面的余额差分为准" : "官方 key 费用按逐请求峰谷价估算"}">按模型</div>${modelRows(models, provider.id !== "zai", provider.id)}` : "";
   const error = provider.error ? `<div class="perr" title="${escapeHtml(provider.error)}">! ${escapeHtml(provider.error)}</div>` : "";
-  const source = provider.id === "zai" ? "智谱 Coding Plan 配额接口" : provider.id === "kimi" ? "Kimi 余额接口 + 国内官方价目估算" : "DeepSeek 余额接口 + 国内官方峰谷价估算";
+  const source = provider.id === "zai" ? "智谱 Coding Plan 配额接口" : provider.id === "kimi" ? "Kimi 余额接口（消费 = 余额时间线差分）+ 本地日志按模型" : "DeepSeek 余额接口（消费 = 余额时间线差分）+ 本地日志按模型";
   return `
     <div class="prov" title="数据：${source}">
       <div class="prov-head">${icon(PROVIDER_ICONS[provider.id] ?? "key")}${provider.plan ? `<span class="nm">${escapeHtml(provider.name)}</span><span class="tag" title="套餐档位">${escapeHtml(provider.plan.toUpperCase())}</span>` : `<span class="nm">${escapeHtml(provider.name)}</span>`}<span class="right">${right.join("")}</span></div>
@@ -291,6 +318,13 @@ function officialCostNote(providerId: string, rows: ModelUsageRow[]): string {
     ? "Kimi 国内统一价：K3.1 Pro 输入 ¥13/M、输出 ¥68/M、缓存读 ¥1.30/M、缓存写（5min）¥13/M"
     : "DeepSeek 国内价：Flash 高峰输入 ¥2/M、输出 ¥8/M、缓存读 ¥0.04/M；空闲减半";
   return `${price}。按本地逐请求日志计算${providerId === "deepseek" ? `；高峰 ≈¥${peak.toFixed(2)}，空闲 ≈¥${off.toFixed(2)}` : "；当前 K3 系列不分高峰/空闲"}。不含单独计费工具，实际账单为准`;
+}
+
+/** Kimi / DeepSeek 余额差分那行的提示：接口只给余额，所以消费 = 这段时间余额下降的累计 */
+function balanceNote(providerId: string, spent: PeriodData["balanceSpent"][string] | undefined, p: PeriodData): string {
+  const name = providerId === "kimi" ? "Kimi" : "DeepSeek";
+  if (!spent || spent.cny == null) return `${name}接口只给余额，消费按余额时间线差分；台账还没记到余额点，下一轮采集（5 分钟）后才有数`;
+  return `${p.label}内 ${name} 余额下降的累计：每 5 分钟记一次余额，只算下降、上升当充值跳过；覆盖所有渠道（含搜索等按次接口）${spent.partial ? `；基准点落在周期里，只算自这部分起` : ""}。下面“按模型”是本地会话日志 × 价目，只含模型调用`;
 }
 
 function weekChart(days: TokenUsageSnapshot["week"], max: number): string {
