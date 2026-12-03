@@ -60,7 +60,7 @@ REM 构建前端并执行 Rust 测试、检查
 以下文件都在 exe 同目录、不进仓库（.gitignore），拷贝 exe + 这几个 json 即可在另一台电脑带走全部数据：
 
 - `project-folders.json`：群组与项目文件夹（见下节）
-- `notes.json`：右侧便签，按联系人/项目分键
+- `notes.json`：悬浮便签，按联系人/项目分键。展开或收起便签都不改变终端宽度。
 - `open-with.json`：打开器配置。`openFolderWith` 配置双击项目标签的文件夹打开器；
   `openFileWith` 配置终端里点击文件路径的指定打开器——键为小写扩展名（如 `.md`）或
   `default` 兜底，值为 `{ "exe": "程序路径", "args": ["{path}"] }`（`exe` 支持相对本 exe

@@ -321,11 +321,11 @@ svg {
   background: #fff3c8;
 }
 
-/* ════════ 工作区网格 / 便签面板 / 小屏单栏 ════════ */
+/* ════════ 工作区网格 / 悬浮便签 / 小屏单栏 ════════ */
 .workspace {
   position: relative;
   display: grid;
-  grid-template-columns: 248px 4px minmax(0, 1fr) 4px var(--notes-width, 236px);
+  grid-template-columns: 248px 4px minmax(0, 1fr);
   min-width: 0;
   min-height: 0;
   overflow: hidden;
@@ -341,6 +341,11 @@ svg {
 }
 
 .notes-splitter {
+  position: absolute;
+  inset: 0 auto 0 -3px;
+  width: 7px;
+  z-index: 1;
+  touch-action: none;
   cursor: col-resize;
 }
 
@@ -380,66 +385,64 @@ svg {
   padding-top: 1px;
 }
 
-/* ── 右侧便签纸面板 ── */
+/* 悬浮在工作区内；缩小窗口后仍能抓到标题，展开/收起不改终端列数。 */
 .notes-pane {
-  position: relative;
+  position: absolute;
+  z-index: 9;
+  --note-w: min(var(--notes-width, 236px), calc(100% - 12px));
+  --note-h: min(320px, calc(100% - 12px));
+  width: var(--note-w);
+  height: var(--note-h);
+  right: clamp(6px, var(--notes-right, 6px), calc(100% - var(--note-w) - 6px));
+  top: clamp(6px, var(--notes-top, 6px), calc(100% - var(--note-h) - 6px));
   display: grid;
   grid-template-rows: minmax(0, 1fr);
   min-width: 0;
   min-height: 0;
-  overflow: hidden;
-  border-left: 1px solid var(--control-mid);
-  background: var(--control);
 }
 
 .notes-expand {
-  position: absolute;
-  z-index: 8;
-  top: 50%;
-  right: 0;
-  transform: translateY(-50%);
   display: none;
+  flex: 0 0 28px;
   place-items: center;
-  width: 30px;
-  height: 96px;
-  padding: 8px 0;
+  align-self: center;
+  height: 20px;
+  margin-left: auto;
+  margin-right: 3px;
+  padding: 0;
   border: 1px solid #c9b98a;
-  border-right: 0;
-  border-radius: 8px 0 0 8px;
-  writing-mode: vertical-rl;
-  letter-spacing: 8px;
-  font-size: 13px;
-  font-weight: 700;
+  border-radius: 2px;
   color: #6b5a1e;
   background: linear-gradient(180deg, #fffbe6 0%, #fff3c0 100%);
-  box-shadow: -2px 1px 4px rgba(60, 45, 0, 0.3);
   cursor: pointer;
-  transition: width 120ms ease-out, box-shadow 120ms ease-out;
 }
 
 .notes-expand:hover {
-  width: 38px;
-  box-shadow: -3px 2px 6px rgba(60, 45, 0, 0.4);
+  border-color: #a49362;
+  background: #fff5cb;
   color: #4a3d12;
 }
 
 .notes-expand:active {
-  width: 34px;
+  box-shadow: inset 1px 1px 2px rgba(60, 45, 0, 0.25);
 }
 
 .notes-body {
   display: grid;
   grid-template-rows: 34px minmax(0, 1fr);
   min-height: 0;
-  margin: 6px 5px 6px 2px;
+  margin: 0;
   border: 1px solid #c9b98a;
   background:
     linear-gradient(180deg, rgba(255, 251, 214, 0.96), rgba(255, 246, 196, 0.96)),
     repeating-linear-gradient(180deg, transparent 0 23px, rgba(214, 190, 120, 0.35) 23px 24px);
-  box-shadow: 1px 1px 3px rgba(60, 45, 0, 0.28);
+  box-shadow: 2px 3px 9px rgba(60, 45, 0, 0.38);
 }
 
 .notes-head {
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
   position: relative;
   display: flex;
   align-items: center;
@@ -449,6 +452,8 @@ svg {
   color: #6b5a1e;
   font-size: 12px;
 }
+
+.notes-head.is-dragging { cursor: grabbing; }
 
 .notes-head b {
   font-size: 13px;
@@ -521,7 +526,7 @@ svg {
 }
 
 /* 底部输入区（分割线/格式栏/输入框/发送行）彻底移除：
-   终端输入直接在 xterm 内进行，随手速记走右侧便签 */
+   终端输入直接在 xterm 内进行，随手速记走悬浮便签 */
 .composer-splitter,
 .format-toolbar,
 .composer-area,
@@ -529,34 +534,23 @@ svg {
   display: none !important;
 }
 
-/* 小屏单栏布局：便签列与分隔条一并隐藏 */
+/* 小屏单栏布局仍隐藏便签 */
 @media (max-width: 719px) {
-  .notes-pane,
-  .notes-splitter {
+  .notes-pane {
     display: none;
   }
 }
 
-
 @media (min-width: 720px) {
   .workspace.roster-collapsed {
-    grid-template-columns: 24px 4px minmax(0, 1fr) 4px var(--notes-width, 236px);
+    grid-template-columns: 24px 4px minmax(0, 1fr);
   }
 
-  .workspace.notes-collapsed {
-    grid-template-columns: 248px 4px minmax(0, 1fr) 0px 0px;
-  }
-
-  .workspace.roster-collapsed.notes-collapsed {
-    grid-template-columns: 24px 4px minmax(0, 1fr) 0px 0px;
-  }
-
-  .workspace.notes-collapsed .notes-splitter,
-  .workspace.notes-collapsed .notes-body {
+  .workspace.notes-collapsed .notes-pane {
     display: none;
   }
 
-  .workspace.notes-collapsed .notes-expand {
+  .notes-expand:not([hidden]) {
     display: grid;
   }
 
@@ -2591,7 +2585,7 @@ svg {
 /* ════════ 响应式 ════════ */
 @media (max-width: 839px) {
   .workspace {
-    grid-template-columns: 218px 4px minmax(0, 1fr) 4px var(--notes-width, 220px);
+    grid-template-columns: 218px 4px minmax(0, 1fr);
   }
 
   .roster-collapse-toggle {

@@ -58,7 +58,7 @@
 | backend.ts | 299 | 全部 Tauri invoke 的类型化包装 + IPC 结果类型；前端唯一 IPC 出口 |
 | preview-mock.ts | 296 | 浏览器预览（vite dev，没 Tauri）的内存假数据：自己的资料、默认终端、项目路径解析、假终端输出、token 示例数字。桌面版不碰 |
 | project-store.ts | 255 | project-folders.json 的解析/序列化/缓存 |
-| notes.ts | 175 | 右侧便签 |
+| notes.ts | 205 | 窗口内悬浮便签（不挤窄终端） |
 | ui/state/types | 210 | toast/hover 预览、全局状态快照、类型 |
 
 **backend.ts 是架构纪律点**：前端任何地方不允许直接 import invoke。预览假数据全在 preview-mock.ts，不混进 backend.ts。

@@ -1,15 +1,15 @@
 //! 便签面板（从 main.ts 拆出，2026-11-14）：桌面版存 exe 同目录 notes.json
-//! （便携），浏览器预览降级 localStorage。折叠/宽度偏好本地持久化。
+//! （便携），浏览器预览降级 localStorage。悬浮位置、宽度和折叠状态均在本地记住。
 
 import { backend } from "./backend";
 import { state, isTauriRuntime } from "./state";
 import { query, showToast } from "./ui";
-import { scheduleTerminalFit } from "./terminal";
 
 // 桌面版便签存 exe 同目录 notes.json（便携）；浏览器预览降级 localStorage。
 const NOTES_STORAGE_KEY = "ociq.ui.notes";
 const NOTES_COLLAPSED_STORAGE_KEY = "ociq.ui.notes-collapsed";
 const NOTES_WIDTH_STORAGE_KEY = "ociq.ui.notes-width";
+const NOTES_POSITION_KEY = "ociq.ui.notes-position";
 const NOTES_WIDTH_MIN = 180;
 const NOTES_WIDTH_MAX = 480;
 let notesContactId: string | null = null;
@@ -61,14 +61,16 @@ function readStoredNotesCollapsed(): boolean {
 
 function applyNotesCollapsed(collapsed: boolean, announce = false): void {
   query<HTMLElement>(".workspace").classList.toggle("notes-collapsed", collapsed);
+  query<HTMLButtonElement>("#notes-expand").hidden = !collapsed;
   try {
     localStorage.setItem(NOTES_COLLAPSED_STORAGE_KEY, collapsed ? "1" : "0");
   } catch {
     if (announce) showToast("无法保存便签折叠状态");
   }
-  requestAnimationFrame(() => scheduleTerminalFit());
-  if (announce) showToast(collapsed ? "便签已收起" : "便签已展开");
-  if (!collapsed) query<HTMLTextAreaElement>("#notes-input").focus();
+  if (announce) {
+    showToast(collapsed ? "便签已收起" : "便签已展开");
+    query<HTMLElement>(collapsed ? "#notes-expand" : "#notes-input").focus();
+  }
 }
 
 function updateNotesCount(): void {
@@ -116,36 +118,65 @@ function applyNotesWidth(width: number): void {
   query<HTMLElement>(".workspace").style.setProperty("--notes-width", `${clamped}px`);
 }
 
-function initNotesSplitterDrag(): void {
-  const splitter = query<HTMLElement>(".notes-splitter");
-  splitter.addEventListener("pointerdown", (event) => {
-    if (event.button !== 0) return;
-    event.preventDefault();
-    splitter.classList.add("is-dragging");
-    splitter.setPointerCapture(event.pointerId);
-    const workspaceRect = query<HTMLElement>(".workspace").getBoundingClientRect();
-    const move = (moveEvent: PointerEvent) => {
-      applyNotesWidth(workspaceRect.right - moveEvent.clientX);
-    };
-    const finish = () => {
-      splitter.classList.remove("is-dragging");
-      splitter.removeEventListener("pointermove", move);
-      splitter.removeEventListener("pointerup", finish);
-      splitter.removeEventListener("pointercancel", finish);
-      try {
-        localStorage.setItem(
-          NOTES_WIDTH_STORAGE_KEY,
-          query<HTMLElement>(".workspace").style.getPropertyValue("--notes-width") || "236px",
-        );
-      } catch {
-        // 无法持久化时仅本次生效
-      }
-      scheduleTerminalFit();
-    };
-    splitter.addEventListener("pointermove", move);
-    splitter.addEventListener("pointerup", finish);
-    splitter.addEventListener("pointercancel", finish);
-  });
+function initFloatingNotes(): void {
+  const workspace = query<HTMLElement>(".workspace");
+  const pane = query<HTMLElement>(".notes-pane");
+  const setPosition = (right: number, top: number) => {
+    workspace.style.setProperty("--notes-right", `${Math.round(right)}px`);
+    workspace.style.setProperty("--notes-top", `${Math.round(top)}px`);
+  };
+  try {
+    const pos = JSON.parse(localStorage.getItem(NOTES_POSITION_KEY) ?? "null");
+    if (pos && Number.isFinite(pos.right) && Number.isFinite(pos.top)) setPosition(pos.right, pos.top);
+  } catch { /* 用右上角默认位置 */ }
+
+  for (const selector of [".notes-head", ".notes-splitter"]) {
+    const handle = query<HTMLElement>(selector);
+    handle.addEventListener("pointerdown", (start) => {
+      if (!start.isPrimary || start.button !== 0 || (start.target as Element).closest("button")) return;
+      start.preventDefault();
+      const resize = selector === ".notes-splitter";
+      const right = workspace.clientWidth - pane.offsetLeft - pane.offsetWidth;
+      const top = pane.offsetTop;
+      const width = pane.offsetWidth;
+      const scale = workspace.getBoundingClientRect().width / workspace.offsetWidth;
+      let changed = false;
+      const move = (e: PointerEvent) => {
+        if (e.pointerId !== start.pointerId) return;
+        const dx = (e.clientX - start.clientX) / scale;
+        const dy = (e.clientY - start.clientY) / scale;
+        if (resize) {
+          if (!changed && dx === 0) return;
+          setPosition(right, top);
+          applyNotesWidth(Math.min(width - dx, workspace.clientWidth - right - 6));
+        } else {
+          if (!changed && dx === 0 && dy === 0) return;
+          setPosition(right - dx, top + dy);
+        }
+        changed = true;
+      };
+      const finish = (e: PointerEvent) => {
+        if (e.pointerId !== start.pointerId) return;
+        handle.classList.remove("is-dragging");
+        handle.removeEventListener("pointermove", move);
+        handle.removeEventListener("lostpointercapture", finish);
+        if (!changed) return;
+        // 记实际位置，不把拖到窗外的坐标带到下次启动。
+        const pos = { right: workspace.clientWidth - pane.offsetLeft - pane.offsetWidth, top: pane.offsetTop };
+        setPosition(pos.right, pos.top);
+        try {
+          if (resize) {
+            localStorage.setItem(NOTES_WIDTH_STORAGE_KEY, workspace.style.getPropertyValue("--notes-width"));
+          }
+          localStorage.setItem(NOTES_POSITION_KEY, JSON.stringify(pos));
+        } catch { /* 本次拖动仍然生效 */ }
+      };
+      handle.setPointerCapture(start.pointerId);
+      handle.classList.add("is-dragging");
+      handle.addEventListener("pointermove", move);
+      handle.addEventListener("lostpointercapture", finish);
+    });
+  }
 }
 
 export async function initNotesPane(): Promise<void> {
@@ -162,7 +193,7 @@ export async function initNotesPane(): Promise<void> {
   query<HTMLButtonElement>("#notes-expand").addEventListener("click", () => {
     applyNotesCollapsed(false, true);
   });
-  initNotesSplitterDrag();
+  initFloatingNotes();
   try {
     const storedWidth = Number.parseInt(localStorage.getItem(NOTES_WIDTH_STORAGE_KEY) ?? "", 10);
     if (Number.isFinite(storedWidth) && storedWidth >= NOTES_WIDTH_MIN) applyNotesWidth(storedWidth);

@@ -235,6 +235,7 @@ appRoot.innerHTML = `
       <button class="menu-trigger" data-menu="view"><u>查</u>看(V)</button>
       <button class="menu-trigger" data-menu="tools"><u>工</u>具(T)</button>
       <button class="menu-trigger" data-menu="help"><u>帮</u>助(H)</button>
+      <button class="notes-expand" id="notes-expand" type="button" title="展开便签" aria-label="展开便签" aria-controls="notes-pane" hidden>${icon("StickyNote", 15)}</button>
     </nav>
 
     <div class="workspace">
@@ -363,13 +364,10 @@ appRoot.innerHTML = `
         </div>
       </section>
 
-      <button class="notes-expand" id="notes-expand" type="button" title="展开便签" aria-label="展开便签">便签</button>
-
-      <div class="workspace-splitter notes-splitter" aria-hidden="true"></div>
-
       <aside class="notes-pane" id="notes-pane" aria-label="便签">
+        <div class="notes-splitter" title="拖动调整便签宽度" aria-hidden="true"></div>
         <div class="notes-body">
-          <div class="notes-head">
+          <div class="notes-head" title="拖动移动便签">
             <span class="notes-tape" aria-hidden="true"></span>
             <b>便签</b>
             <span class="notes-count" id="notes-count">0 字</span>
