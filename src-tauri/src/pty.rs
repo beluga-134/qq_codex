@@ -35,10 +35,14 @@ pub(crate) fn terminal_working_directory() -> PathBuf {
 /// A live pseudo-terminal. The shell remains attached to this session until
 /// the user explicitly closes it or the shell exits, so cd/env/interactive
 /// programs keep their state between commands.
+///
+/// 字段顺序不能动：Rust 按声明顺序释放字段，必须先关 `writer`（conpty 的输入管道）再释放
+/// `master`（里面是 `ClosePseudoConsole`）。`ClosePseudoConsole` 要等 conhost 退出，而 conhost
+/// 要等输入管道关闭才退出——顺序反了就永远等不到（2026-12-04 卡死的根因）。
 pub(crate) struct PtySession {
-    master: Arc<Mutex<Box<dyn MasterPty + Send>>>,
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
     killer: Box<dyn ChildKiller + Send + Sync>,
+    master: Arc<Mutex<Box<dyn MasterPty + Send>>>,
 }
 
 #[derive(Default)]
@@ -49,12 +53,30 @@ pub(crate) struct PtyState {
 
 impl Drop for PtyState {
     fn drop(&mut self) {
-        if let Ok(mut sessions) = self.sessions.lock() {
-            for (_, mut session) in sessions.drain() {
-                let _ = session.killer.kill();
-            }
+        // 会话表里摘出来再杀/释放，别拿着锁做这些事
+        let sessions: Vec<PtySession> = self
+            .sessions
+            .lock()
+            .map(|mut sessions| sessions.drain().map(|(_, session)| session).collect())
+            .unwrap_or_default();
+        for mut session in sessions {
+            let _ = session.killer.kill();
         }
     }
+}
+
+/// 只在锁里做一件事：把会话从表里摘出来。摘出来的会话由调用方在锁外处置
+fn take_session(sessions: &Mutex<HashMap<u64, PtySession>>, session_id: u64) -> Option<PtySession> {
+    sessions
+        .lock()
+        .ok()
+        .and_then(|mut sessions| sessions.remove(&session_id))
+}
+
+/// 释放会话资源放到单独线程：`ClosePseudoConsole` 要等 conhost 退出，万一等不到也
+/// 只卡住这一条线程，拖不住界面线程、更不能占着会话表的锁（pty_write 还要用那把锁）
+fn release_session(session: PtySession) {
+    thread::spawn(move || drop(session));
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -236,9 +258,9 @@ pub(crate) fn pty_open(
         sessions_guard.insert(
             session_id,
             PtySession {
-                master: Arc::new(Mutex::new(pair.master)),
                 writer: Arc::new(Mutex::new(writer)),
                 killer,
+                master: Arc::new(Mutex::new(pair.master)),
             },
         );
     }
@@ -297,10 +319,13 @@ pub(crate) fn pty_open(
             thread::sleep(Duration::from_millis(10));
         }
 
-        if let Ok(mut sessions_guard) = sessions.lock() {
-            sessions_guard.remove(&session_id);
-        }
+        // 先摘下来（锁里只做这一步），通知前端，最后在别的线程上释放资源：
+        // 关 conpty 可能要等，不能占着会话表的锁，否则别的终端一敲键（pty_write）界面就卡死
+        let session = take_session(&sessions, session_id);
         let _ = on_exit.send(exit);
+        if let Some(session) = session {
+            release_session(session);
+        }
     });
 
     Ok(PtyOpenResult {
@@ -365,15 +390,13 @@ pub(crate) fn pty_resize(
 
 #[tauri::command]
 pub(crate) fn pty_close(session_id: u64, state: State<'_, PtyState>) -> Result<(), String> {
-    let mut sessions = state
-        .sessions
-        .lock()
-        .map_err(|_| "终端状态锁不可用".to_string())?;
-    let mut session = sessions
-        .remove(&session_id)
-        .ok_or_else(|| "终端会话已结束".to_string())?;
-    session
+    let mut session =
+        take_session(&state.sessions, session_id).ok_or_else(|| "终端会话已结束".to_string())?;
+    // 这条命令跑在界面线程上：只做瞬时的 TerminateProcess，释放资源交给单独线程
+    let killed = session
         .killer
         .kill()
-        .map_err(|error| format!("关闭终端失败：{error}"))
+        .map_err(|error| format!("关闭终端失败：{error}"));
+    release_session(session);
+    killed
 }

@@ -302,4 +302,5 @@ export const previewConfig: AppConfig = {
   tokenPanel: { background: "#111425", opacity: 1 },
   aquarium: { enabled: true, background: "#0d1020", opacity: 0.92, fishCount: 3, share: 0.5, snail: false, crab: true },
   openWith: null,
+  cornerView: { script: "corner_view/stage.js", autoReload: true },
 };

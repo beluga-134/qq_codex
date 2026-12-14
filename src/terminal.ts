@@ -408,6 +408,22 @@ const IMAGE_PATH_REGEX =
  * 间目录带点（/a/b.c/d）或 yml:3:5 位置后缀被截成半截路径 */
 const FILE_PATH_REGEX =
   /(?:\\[^\s"'<>|]+|[A-Za-z]:[\\/][^\s"'<>|]+|\/[^\s"'<>|]+)\.(?!png|jpe?g|gif|webp|bmp)[A-Za-z0-9]{1,8}(?=[\s"'!,.;?*_`~<>()（）\[\]【】《》""''…,，。、；：？！]|$)/gi;
+/** 终端里相对项目根目录的短路径（如 ref/paper/02_alcohol/calc_alcohol.R、./src/a.ts）：
+ * 强制至少包含一个 "/" 且带 1-8 位扩展名，避免误匹配代码中的 data.frame、v1.2 等 */
+const RELATIVE_PATH_REGEX =
+  /(?:\.\/)?[A-Za-z0-9._\u4e00-\u9fff-]+\/[^\s"'<>|]*\.[A-Za-z0-9]{1,8}(?=[\s"'!,.;?*_`~<>()（）\[\]【】《》""''…,，。、；：？！]|$)/gi;
+const IMAGE_EXTENSION_REGEX = /\.(?:png|jpe?g|gif|webp|bmp)$/i;
+
+/** 将相对路径拼到当前窗格的项目根目录，生成可供后端直接打开/预览的完整路径 */
+function resolveRelativeTerminalPath(folder: ProjectFolder | null, relPath: string): string | null {
+  if (!folder) return null;
+  const base = (folder.wslPath?.trim() || folder.path?.trim() || "").replace(/[\\/]+$/, "");
+  if (!base) return null;
+  const cleanRel = relPath.replace(/^(?:\.\/)+/, "");
+  if (!cleanRel || cleanRel.split("/").includes("..")) return null;
+  const isWindowsBase = base.includes("\\") || /^[A-Za-z]:/.test(base);
+  return isWindowsBase ? `${base}\\${cleanRel.replace(/\//g, "\\")}` : `${base}/${cleanRel}`;
+}
 /** 路径 → data: URL 缓存：带 mtime/size 失效判定，同名文件重绘后悬浮自动刷新 */
 interface CachedTerminalImage {
   url: string;
@@ -501,7 +517,13 @@ export async function openTerminalFile(path: string): Promise<void> {
     const target = await backend.openTerminalFile(path);
     showToast(`已打开：${target}`);
   } catch (error) {
-    showToast(error instanceof Error ? error.message : "打开文件失败");
+    const message =
+      typeof error === "string" && error.trim()
+        ? error
+        : error instanceof Error
+          ? error.message
+          : "打开文件失败";
+    showToast(message);
   }
 }
 
@@ -1485,6 +1507,37 @@ export function createTerminalPane(workspace: TerminalWorkspace): TerminalPaneRu
               hover: () => {},
               leave: () => {},
             });
+          }
+          // 相对项目根目录的短路径（如 ref/paper/02_alcohol/calc_alcohol.R）
+          if (pane.workspace.projectFolder) {
+            for (const match of text.matchAll(RELATIVE_PATH_REGEX)) {
+              const relPath = match[0];
+              const column = match.index ?? -1;
+              if (column < 0 || isUrlBody(column)) continue;
+              // 左侧必须是行首或分隔符，避免截断绝对路径、../ 或 URL 主体
+              if (column > 0 && /[A-Za-z0-9._/\\:-]/.test(text[column - 1])) continue;
+              const startX = column + 1;
+              const endX = startX + relPath.length;
+              if (links.some((link) => startX < link.range.end.x && endX > link.range.start.x)) {
+                continue;
+              }
+              const fullPath = resolveRelativeTerminalPath(pane.workspace.projectFolder, relPath);
+              if (!fullPath) continue;
+              const isImage = IMAGE_EXTENSION_REGEX.test(relPath);
+              links.push({
+                range: {
+                  start: { x: startX, y: line },
+                  end: { x: endX, y: line },
+                },
+                text: relPath,
+                activate: () =>
+                  void (isImage ? openPinnedImagePanel(fullPath) : openTerminalFile(fullPath)),
+                hover: isImage
+                  ? (hoverEvent) => void previewTerminalImage(fullPath, hoverEvent)
+                  : () => {},
+                leave: isImage ? () => hideHoverPreview() : () => {},
+              });
+            }
           }
           callback(links.length > 0 ? (links as never) : undefined);
         } catch {

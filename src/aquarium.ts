@@ -16,8 +16,8 @@
 //!   静态层：水体越深越暗、水面下一条反光带、沙面受光/深处压暗/沙粒、石头和沉木带投影与受光面、水草根部阴影、玻璃壁高光
 //!   每帧：光束顶亮往下渐隐并呼吸、沙面焦散光斑、鱼和装饰落在沙上的影子（越高越淡越大）
 //!   鱼：尾摆（越靠尾摆幅越大，频率跟速度）、慢起伏、巡游冲一下滑一下、掉头时压扁弹开、受惊发抖；撒食有涟漪、气泡上升加速
-import "./aquarium.css";
 import { clamp01, luminance, mix, normalizeHex, rgba } from "./color";
+import type { StageContext, StageScene } from "./stage";
 
 /** config.json 的 aquarium 节 */
 export interface AquariumOptions {
@@ -42,7 +42,6 @@ const FRAME_MS = 1000 / 30;
 const FISH_SPEED = 0.85;
 const MIN_CELLS = 12;
 const MIN_ROWS = 8;
-const DIVIDER_PX = 7;
 const MIRROR: Record<string, string> = { "<": ">", ">": "<", "(": ")", ")": "(", "/": "\\", "\\": "/", "{": "}", "}": "{", "[": "]", "]": "[" };
 const SURF_GLYPHS = ["~", "-", "~", "'", "~", "`"];
 /** 鱼掉头时身子横向压扁再弹开的时长（秒） */
@@ -198,15 +197,13 @@ const FOOD: Record<number, [number, number]> = { 3: [4, 5], 4: [4, 5], 7: [3, 4]
 
 // ---------------------------------------------------------------- 状态
 
-let body: HTMLElement | null = null;
 let pane: HTMLElement | null = null;
 let canvas: HTMLCanvasElement | null = null;
 let ctx: CanvasRenderingContext2D | null = null;
 /** 静态层：底色、水色、沙、鹅卵石、石头、沉木——只在尺寸/配色变了时重画 */
 let staticCanvas: HTMLCanvasElement | null = null;
 let opts: AquariumOptions = { enabled: false, background: "#0d1020", opacity: 0.92, fishCount: 3, share: 0.5, snail: false, crab: true };
-/** 当前左栏 tab 要不要鱼缸（只有「好友」要）；收起时跟窗口太矮一样走 relayout，鱼的位置留着 */
-let tabWanted = true;
+let paused = false;
 let L = { w: 0, h: 0, cols: 0, rows: 0 };
 let zone: Zone = { c0: 0, c1: -1, rSurf: 1, rFishMin: 3, rFishMax: 2, rSand: 1 };
 const fish: Fish[] = [];
@@ -238,63 +235,30 @@ const world = {
   diverT: 2,
 };
 
-// ---------------------------------------------------------------- 对外
+// ---------------------------------------------------------------- 对外：独立 StageScene 脚本
 
-/** 挂到左栏的鱼缸面板上（main.ts 的 DOM 装好后调一次）；body 是「联系人 + 分割条 + 鱼缸」那个容器 */
-export function initAquarium(bodyEl: HTMLElement, paneEl: HTMLElement, canvasEl: HTMLCanvasElement): void {
-  body = bodyEl;
-  pane = paneEl;
-  canvas = canvasEl;
-  ctx = canvas.getContext("2d", { alpha: true });
-  pane.addEventListener("pointermove", onPointerMove);
-  pane.addEventListener("pointerleave", () => { mouse.in = false; });
-  pane.addEventListener("pointerdown", onPointerDown);
-  // 盯容器而不是面板：面板收起后尺寸为 0，窗口再拉大时只有容器会变，这样才能重新放出来
-  new ResizeObserver(() => relayout()).observe(body);
-  relayout();
+function onPointerLeave(): void {
+  mouse.in = false;
 }
 
-/** 换设置（config.json 改了 / 启动时）；鱼数变了只增减，不重抽已有的鱼 */
-export function configureAquarium(next: AquariumOptions): void {
-  const share = clamp(Number(next.share) || 0.5, 0.1, 0.9);
+function applyStageContext(stageCtx: StageContext): void {
+  const raw = stageCtx.options;
+  const fishCount = clamp(Math.round(Number(raw.fishCount) || 3), 1, 8);
   opts = {
-    enabled: next.enabled,
-    background: normalizeHex(next.background, "#0d1020"),
-    opacity: clamp01(Number(next.opacity)),
-    fishCount: clamp(Math.round(next.fishCount) || 3, 1, 8),
-    share,
-    snail: next.snail,
-    crab: next.crab,
+    enabled: true,
+    background: normalizeHex(stageCtx.background, "#0d1020"),
+    opacity: clamp01(Number(stageCtx.opacity)),
+    fishCount,
+    share: 0.5,
+    snail: Boolean(raw.snail),
+    crab: raw.crab !== undefined ? Boolean(raw.crab) : true,
   };
-  body?.style.setProperty("--aq-share", String(share));
   while (fish.length > opts.fishCount) fish.pop();
   while (fish.length < opts.fishCount) fish.push(makeFish(fish.length));
-  relayout();
-}
 
-/** 左栏换 tab：只有「好友」要鱼缸，其他页收起（联系人占满）；换回来鱼还在原位 */
-export function setAquariumWanted(wanted: boolean): void {
-  if (tabWanted === wanted) return;
-  tabWanted = wanted;
-  relayout();
-}
-
-/** 尺寸变了（窗口 / 左栏收放 / 配置）：重量格子，太矮太窄就整个收起 */
-export function relayout(): void {
-  if (!body || !pane || !canvas || !ctx) return;
-  const bodyH = body.clientHeight;
-  const bodyW = body.clientWidth;
-  const paneH = Math.round(opts.share * Math.max(0, bodyH - DIVIDER_PX));
-  // 按容器尺寸判断放不放得下：面板一旦收起宽高就是 0，按它算永远放不回来
-  const fits = opts.enabled && tabWanted && paneH >= MIN_ROWS * CH && bodyW - 2 >= MIN_CELLS * CW;
-  body.classList.toggle("aq-off", !fits);
-  if (!fits) {
-    L = { w: 0, h: 0, cols: 0, rows: 0 };
-    syncLoop();
-    return;
-  }
-  const w = pane.clientWidth;
-  const h = pane.clientHeight;
+  if (!pane || !canvas || !ctx) return;
+  const w = stageCtx.width;
+  const h = stageCtx.height;
   if (!w || !h) return;
   const dpr = window.devicePixelRatio || 1;
   canvas.width = Math.round(w * dpr);
@@ -319,8 +283,7 @@ export function relayout(): void {
   const effective = mix(opts.background, "#cde6f7", 1 - opts.opacity);
   palette = luminance(effective) < 0.5 ? DARK : LIGHT;
   glowBlur = palette === DARK ? 6 : 2;
-  pane.style.backgroundColor = rgba(opts.background, opts.opacity);
-  pane.style.setProperty("--aq-vignette", palette.vignette);
+  stageCtx.setVignette(palette.vignette);
 
   layoutWorld();
   for (const f of fish) clampFish(f);
@@ -333,6 +296,55 @@ export function relayout(): void {
   if (running) paint();
   syncLoop();
 }
+
+/** 创建独立的鱼缸交互场景（可作为默认场景挂进 src/stage.ts，也可外置动态加载） */
+export function createAquariumScene(): StageScene {
+  return {
+    mount(stageCtx) {
+      pane = stageCtx.container;
+      pane.style.cursor = "crosshair";
+      canvas = document.createElement("canvas");
+      canvas.className = "stage-media";
+      canvas.setAttribute("aria-hidden", "true");
+      pane.appendChild(canvas);
+      ctx = canvas.getContext("2d", { alpha: true });
+      pane.addEventListener("pointermove", onPointerMove);
+      pane.addEventListener("pointerleave", onPointerLeave);
+      pane.addEventListener("pointerdown", onPointerDown);
+      paused = false;
+      applyStageContext(stageCtx);
+    },
+    update(stageCtx) {
+      applyStageContext(stageCtx);
+    },
+    pause() {
+      paused = true;
+      running = false;
+    },
+    resume() {
+      paused = false;
+      syncLoop();
+    },
+    destroy() {
+      paused = true;
+      running = false;
+      if (pane) {
+        pane.removeEventListener("pointermove", onPointerMove);
+        pane.removeEventListener("pointerleave", onPointerLeave);
+        pane.removeEventListener("pointerdown", onPointerDown);
+        pane.style.cursor = "";
+      }
+      canvas?.remove();
+      pane = null;
+      canvas = null;
+      ctx = null;
+      staticCanvas = null;
+      L = { w: 0, h: 0, cols: 0, rows: 0 };
+    },
+  };
+}
+
+export default createAquariumScene;
 
 // ---------------------------------------------------------------- 造景：装饰 / 水草 / 浮萍（按比例摆，种子固定）
 
@@ -1354,7 +1366,7 @@ function paint(): void {
 }
 
 function syncLoop(): void {
-  const should = L.cols >= MIN_CELLS && L.rows >= MIN_ROWS;
+  const should = !paused && L.cols >= MIN_CELLS && L.rows >= MIN_ROWS;
   if (should && !running) {
     running = true;
     last = 0;

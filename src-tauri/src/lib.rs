@@ -11,7 +11,7 @@ mod terminal_files;
 mod token_usage;
 mod types;
 
-use config::{get_config, spawn_config_watcher, ConfigState};
+use config::{get_config, read_corner_view_script, spawn_config_watcher, ConfigState};
 use contacts::{
     bootstrap, create_terminal_contact, rename_terminal_contact, set_presence, ContactStore,
 };
@@ -80,6 +80,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             bootstrap,
             get_config,
+            read_corner_view_script,
             create_terminal_contact,
             rename_terminal_contact,
             parse_project_folder,

@@ -5,6 +5,7 @@
 //! | `tokenPanel` | 左侧 token 面板的底色 + 透明度 |
 //! | `aquarium` | 左栏下半部分的鱼缸：开关、底色、透明度、鱼数、占高比例 `share`、要不要螺/螃蟹 |
 //! | `openWith` | 文件/文件夹打开方式（原来在 `open-with.json`；这一节缺失或为空时回落读旧文件） |
+//! | `cornerView` | 左栏下半部分展示窗口要加载的外置场景脚本（相对 exe 目录的 `.js` ES Module，文件改动自动重载） |
 //!
 //! 改完保存即生效：后台线程每 1.5s 看一次文件大小/修改时间，变了就重新读进内存并广播 `config-changed`。
 //! 文件不存在时按默认值生成一份（`openWith` 从旧 `open-with.json` 原样搬进来，旧文件不动）。
@@ -123,6 +124,26 @@ pub(crate) struct AppConfig {
     /// `None`（没写这一节）= 回落读旧 `open-with.json`
     #[serde(skip_serializing_if = "Option::is_none")]
     pub open_with: Option<FolderOpenerConfig>,
+    pub corner_view: CornerViewConfig,
+}
+
+/// 左栏下半部分展示窗口：加载 exe 目录下的外置场景脚本，不重编就能换。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub(crate) struct CornerViewConfig {
+    /// 相对 exe 目录的脚本路径（正反斜杠都行），必须是 `.js`/`.mjs` 的浏览器原生 ES Module；空 = 用内置鱼缸
+    pub script: String,
+    /// 文件改动后是否自动重载（改坏了保留上一个能用的）
+    pub auto_reload: bool,
+}
+
+impl Default for CornerViewConfig {
+    fn default() -> Self {
+        Self {
+            script: "corner_view/stage.js".to_string(),
+            auto_reload: true,
+        }
+    }
 }
 
 impl AppConfig {
@@ -131,8 +152,42 @@ impl AppConfig {
             token_panel: self.token_panel.sanitized(),
             aquarium: self.aquarium.sanitized(),
             open_with: self.open_with.clone(),
+            corner_view: CornerViewConfig {
+                script: sanitize_relative_script(&self.corner_view.script),
+                auto_reload: self.corner_view.auto_reload,
+            },
         }
     }
+}
+
+/// 脚本路径清洗：统一成正斜杠、去掉开头的 `./` 和 `..`，只认 `.js` / `.mjs`；不合格就回默认
+fn sanitize_relative_script(raw: &str) -> String {
+    let text = raw.trim().replace('\\', "/");
+    let text = text.trim_start_matches("./");
+    let ok = !text.is_empty()
+        && !text.starts_with('/')
+        && !text.contains("://")
+        && !text.split('/').any(|part| part == "..")
+        && (text.ends_with(".js") || text.ends_with(".mjs"));
+    if ok {
+        text.to_string()
+    } else {
+        CornerViewConfig::default().script
+    }
+}
+
+/// exe 同目录下的场景脚本绝对路径
+pub(crate) fn corner_view_script_path(config: &AppConfig) -> Result<PathBuf, String> {
+    let exe = std::env::current_exe().map_err(|error| format!("无法定位可执行文件：{error}"))?;
+    let directory = exe
+        .parent()
+        .ok_or_else(|| "无法定位可执行文件所在目录".to_string())?;
+    Ok(directory.join(
+        config
+            .corner_view
+            .script
+            .replace('/', &std::path::MAIN_SEPARATOR.to_string()),
+    ))
 }
 
 /// `get_config` 的返回
@@ -257,23 +312,38 @@ pub(crate) fn reload_into(state: &mut ConfigState) -> bool {
 pub(crate) fn spawn_config_watcher(app: tauri::AppHandle) {
     thread::spawn(move || {
         use tauri::Manager;
-        let mut last_signature: Option<Option<(u64, Option<SystemTime>)>> = None;
+        type Sig = Option<(u64, Option<SystemTime>)>;
+        // 盯两个文件：config.json 自己，以及它指向的场景脚本（换脚本/改脚本都要重载）
+        let mut last_config: Option<Sig> = None;
+        let mut last_script: Option<Sig> = None;
         loop {
             thread::sleep(Duration::from_millis(CONFIG_POLL_INTERVAL_MS));
-            let signature = config_file_path()
+            let state = app.state::<Mutex<ConfigState>>();
+            let config_sig = config_file_path()
                 .ok()
                 .and_then(|path| file_signature(&path));
-            let changed = last_signature.is_some_and(|previous| previous != signature);
-            last_signature = Some(signature);
-            if !changed {
+            let script_sig = {
+                let Ok(guard) = state.lock() else { continue };
+                corner_view_script_path(&guard.config)
+                    .ok()
+                    .and_then(|path| file_signature(&path))
+            };
+            let config_changed = last_config.is_some_and(|previous| previous != config_sig);
+            let script_changed = last_script.is_some_and(|previous| previous != script_sig);
+            last_config = Some(config_sig);
+            last_script = Some(script_sig);
+            if !config_changed && !script_changed {
                 continue;
             }
-            let state = app.state::<Mutex<ConfigState>>();
-            let locked = state.lock();
-            let Ok(mut guard) = locked else { continue };
-            let broadcast = reload_into(&mut guard);
-            drop(guard);
-            if broadcast {
+            // config.json 变了才重新读进内存；只是脚本改了则配置不动，仅广播让前端重读脚本
+            let mut broadcast = false;
+            if config_changed {
+                let Ok(mut guard) = state.lock() else {
+                    continue;
+                };
+                broadcast = reload_into(&mut guard);
+            }
+            if broadcast || script_changed {
                 if let Err(error) = app.emit(CONFIG_CHANGED_EVENT, ()) {
                     eprintln!("无法广播配置变更：{error}");
                 }
@@ -297,6 +367,112 @@ pub(crate) fn get_config(
         path: config_file_path()?.to_string_lossy().into_owned(),
         error,
     })
+}
+
+/// `read_corner_view_script` 的返回
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CornerViewScriptResponse {
+    /// `data:text/javascript;base64,...`，直接给前端 `import()`；`None` = 文件不存在/不可用（前端回落到内置鱼缸）
+    pub url: Option<String>,
+    /// 脚本绝对路径（提示用）
+    pub path: String,
+    /// 文件修改时间（Unix 毫秒），前端据此判断要不要重读；`None` = 文件不存在
+    pub modified: Option<u128>,
+    /// 文件读取/校验失败的说明；正常为 `None`
+    pub error: Option<String>,
+}
+
+fn corner_view_base64(data: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for chunk in data.chunks(3) {
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
+        let triple = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+        out.push(TABLE[(triple >> 18) as usize & 63] as char);
+        out.push(TABLE[(triple >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[(triple >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[triple as usize & 63] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+/// 读 exe 目录下 `cornerView.script` 指向的场景脚本，转成 data URL 供前端 `import()`。
+/// 前端在挂载/配置变更/文件轮询发现改动时调。
+#[tauri::command]
+pub(crate) fn read_corner_view_script(
+    state: tauri::State<'_, Mutex<ConfigState>>,
+) -> Result<CornerViewScriptResponse, String> {
+    let config = {
+        let guard = state
+            .lock()
+            .map_err(|_| "配置状态被占用，稍后再试".to_string())?;
+        guard.config.clone()
+    };
+    let path = corner_view_script_path(&config)?;
+    let path_text = path.to_string_lossy().into_owned();
+    let modified = std::fs::metadata(&path)
+        .ok()
+        .and_then(|meta| meta.modified().ok())
+        .and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok())
+        .map(|delta| delta.as_millis());
+    let read = std::fs::read(&path);
+    let mut response = match read {
+        Ok(bytes) => {
+            // 体积上限 4MB：场景脚本不该比这更大，防手滑指向大文件把 WebView 噎死
+            if bytes.len() > 4 * 1024 * 1024 {
+                CornerViewScriptResponse {
+                    url: None,
+                    path: path_text,
+                    modified,
+                    error: Some("场景脚本超过 4MB，已拒绝加载".to_string()),
+                }
+            } else if bytes.iter().any(|&b| b == 0) {
+                CornerViewScriptResponse {
+                    url: None,
+                    path: path_text,
+                    modified,
+                    error: Some("场景脚本不是文本文件".to_string()),
+                }
+            } else {
+                CornerViewScriptResponse {
+                    url: Some(format!(
+                        "data:text/javascript;base64,{}",
+                        corner_view_base64(&bytes)
+                    )),
+                    path: path_text,
+                    modified,
+                    error: None,
+                }
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => CornerViewScriptResponse {
+            url: None,
+            path: path_text,
+            modified: None,
+            error: None,
+        },
+        Err(error) => CornerViewScriptResponse {
+            url: None,
+            path: path_text,
+            modified,
+            error: Some(format!("无法读取场景脚本：{error}")),
+        },
+    };
+    response.modified = modified;
+    Ok(response)
 }
 
 #[cfg(test)]
@@ -353,6 +529,28 @@ mod tests {
         assert!(error.contains("config.json"));
         let error = parse_config(r##"{"aquarium":{"opacity":"high"}}"##).unwrap_err();
         assert!(error.contains("config.json"));
+    }
+
+    #[test]
+    fn corner_view_script_is_sanitized_and_defaults_to_corner_view_dir() {
+        let config =
+            parse_config(r##"{"cornerView":{"script":".\\\\corner_view\\\\my-scene.ts"}}"##)
+                .unwrap();
+        // .ts 浏览器不认 → 回默认
+        assert_eq!(config.corner_view.script, "corner_view/stage.js");
+        assert!(config.corner_view.auto_reload);
+        let config =
+            parse_config(r##"{"cornerView":{"script":"./sub/scene.mjs","autoReload":false}}"##)
+                .unwrap();
+        assert_eq!(config.corner_view.script, "sub/scene.mjs");
+        assert!(!config.corner_view.auto_reload);
+        let config = parse_config(r##"{"cornerView":{"script":"../../x.js"}}"##).unwrap();
+        assert_eq!(config.corner_view.script, "corner_view/stage.js");
+        let config = parse_config(r##"{"cornerView":{"script":"https://a/b.js"}}"##).unwrap();
+        assert_eq!(config.corner_view.script, "corner_view/stage.js");
+        // 没写这一节 = 默认
+        let config = parse_config("{}").unwrap();
+        assert_eq!(config.corner_view, CornerViewConfig::default());
     }
 
     #[test]

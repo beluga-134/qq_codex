@@ -157,11 +157,20 @@ export interface OpenWithConfig {
   openFileWith?: Record<string, OpenWithEntry> | null;
 }
 
+/** 左栏下半部分展示窗口：加载 exe 目录下的外置场景脚本 */
+export interface CornerViewConfig {
+  /** 相对 exe 目录的脚本路径，必须是 `.js`/`.mjs` 的浏览器原生 ES Module */
+  script: string;
+  /** 脚本文件改动后自动重载 */
+  autoReload: boolean;
+}
+
 export interface AppConfig {
   tokenPanel: SurfaceStyle;
   aquarium: AquariumConfig;
   /** 没写 = Rust 回落读旧 open-with.json */
   openWith?: OpenWithConfig | null;
+  cornerView: CornerViewConfig;
 }
 
 export interface ConfigResponse {
@@ -169,6 +178,18 @@ export interface ConfigResponse {
   /** config.json 的完整路径 */
   path: string;
   /** 文件写坏时的说明；正常 null */
+  error: string | null;
+}
+
+/** `read_corner_view_script` 的返回 */
+export interface CornerViewScriptResponse {
+  /** `data:text/javascript;base64,...`，可直接 `import()`；null = 文件不存在/不可用 */
+  url: string | null;
+  /** 脚本绝对路径 */
+  path: string;
+  /** 文件修改时间（Unix 毫秒），用来判断改没改 */
+  modified: number | null;
+  /** 读文件/校验失败的说明；正常 null */
   error: string | null;
 }
 
@@ -348,5 +369,11 @@ export const backend = {
   async getConfig(): Promise<ConfigResponse> {
     if (isTauri()) return invoke<ConfigResponse>("get_config");
     return { config: previewConfig, path: "", error: null };
+  },
+
+  /** 读 cornerView.script 指向的场景脚本，返回可直接 import() 的 data URL；url 为 null = 文件不存在/不可用 */
+  async readCornerViewScript(): Promise<CornerViewScriptResponse> {
+    if (!isTauri()) return { url: null, path: "", modified: null, error: null };
+    return invoke<CornerViewScriptResponse>("read_corner_view_script");
   },
 };
