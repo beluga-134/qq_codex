@@ -67,6 +67,8 @@ export interface TerminalPaneRuntime {
   extractor: PtyImageExtractor | null;
   resizeObserver: ResizeObserver | null;
   sessionId: number | null;
+  /** 这个窗格里 pi 正在用的会话文件（pi 侧扩展经 OSC 777 报上来的），「查看聊天记录」直接读它；没认出为 null */
+  sessionFile: string | null;
   openPromise: Promise<void> | null;
   lifecycleQueue: Promise<void>;
   writeQueue: Promise<void>;
@@ -1433,6 +1435,7 @@ export function createTerminalPane(workspace: TerminalWorkspace): TerminalPaneRu
     extractor: null,
     resizeObserver: null,
     sessionId: null,
+    sessionFile: null,
     openPromise: null,
     lifecycleQueue: Promise.resolve(),
     writeQueue: Promise.resolve(),
@@ -1452,6 +1455,16 @@ export function createTerminalPane(workspace: TerminalWorkspace): TerminalPaneRu
     aiDoneTimer: null,
   };
   terminal.attachCustomKeyEventHandler((event) => handleTerminalClipboardShortcut(pane, event));
+  // pi 侧扩展 qqcodex-session.ts 在会话启动/切换时吐 OSC 777「qqcodex-session;<会话文件路径>」，
+  // 终端上看不见（这里吞掉不渲染），记在窗格上给「查看聊天记录」用
+  terminal.parser.registerOscHandler(777, (data) => {
+    const prefix = "qqcodex-session;";
+    if (data.startsWith(prefix)) {
+      const file = data.slice(prefix.length).trim();
+      pane.sessionFile = file.startsWith("/") ? file : null;
+    }
+    return true;
+  });
   pane.extractor = new PtyImageExtractor(
     id,
     (bytes, path) => persistTerminalImage(pane, bytes, path),

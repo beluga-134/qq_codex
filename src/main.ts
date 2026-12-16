@@ -8,6 +8,7 @@ import { backend, type ProjectStore } from "./backend";
 import { initNotesPane, loadNotesForContact } from "./notes";
 import { prefetchTokenUsage, renderTokenUsagePane, setTokenUsageAutoRefresh } from "./token-usage";
 import { initStage, setStageWanted } from "./stage";
+import { openChatHistory } from "./chat-history";
 import { initAppConfig } from "./app-config";
 import {
   PROJECT_STORE_CHANGED_EVENT, projectDirectories, projectFolders,
@@ -1562,6 +1563,20 @@ function terminalSubmissionBytes(value: string, pane: TerminalPaneRuntime): Uint
   return new TextEncoder().encode(`${input}\r`);
 }
 
+// 工具栏「查看聊天记录」：pi 侧扩展经 OSC 777 报上来的当前会话文件直接读；没认出就按项目目录列 pi 会话
+function openChatHistoryForActivePane(): void {
+  const pane = activeTerminalPane();
+  const folder = pane?.workspace.projectFolder ?? null;
+  const contactId = pane?.workspace.contactId ?? state.snapshot.activeContactId;
+  const contact = state.snapshot.contacts.find((item) => item.id === contactId);
+  openChatHistory({
+    sessionFile: pane?.sessionFile ?? null,
+    cwd: folder?.wslPath?.trim() || "",
+    distribution: folder?.wslDistribution ?? null,
+    title: folder?.name || contact?.displayName || "WSL 终端",
+  });
+}
+
 async function sendCurrentMessage(overrideText?: string): Promise<void> {
   const contactId = state.snapshot.activeContactId;
   const text = overrideText ?? messageInput.value;
@@ -1931,11 +1946,7 @@ function bindEvents(): void {
   });
   query("#emoji-button").addEventListener("click", () => insertAtCursor(" :-) "));
   query("#nudge-button").addEventListener("click", () => void sendNudge());
-  query("#history-button").addEventListener("click", () => {
-    const pane = activeTerminalPane();
-    pane?.terminal.scrollToBottom();
-    pane?.terminal.focus();
-  });
+  query("#history-button").addEventListener("click", () => openChatHistoryForActivePane());
   query("#terminal-rename").addEventListener("click", () => openRenameTerminal());
   query("#terminal-clear").addEventListener("click", () => {
     const pane = activeTerminalPane();
@@ -1987,7 +1998,7 @@ function bindEvents(): void {
         view: [
           { label: "好友列表", action: () => setTab("friends") },
           { label: "Token 消耗（最近）", action: () => setTab("recent") },
-          { label: "聊天记录", action: () => activeTerminalPane()?.terminal.scrollToBottom() },
+          { label: "聊天记录", action: () => openChatHistoryForActivePane() },
           { separator: true, label: "" },
           { label: `放大页面 (${Math.round(currentZoom * 100)}%)`, action: () => changePageZoom(1), disabled: currentZoom === ZOOM_LEVELS.at(-1) },
           { label: "恢复原始大小 (100%)", action: () => void applyPageZoom(1), disabled: currentZoom === 1 },
@@ -2194,6 +2205,8 @@ async function start(): Promise<void> {
   }
   // 「最近」面板的数据后台先采一次（要跑几秒），等点开时基本已就绪
   prefetchTokenUsage();
+  // 浏览器预览用：地址带 #chat-history 就自动弹聊天记录窗口（截图/调样式用）
+  if (!isTauriRuntime() && window.location.hash === "#chat-history") openChatHistoryForActivePane();
 }
 
 void start();

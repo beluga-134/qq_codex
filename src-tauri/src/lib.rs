@@ -2,6 +2,7 @@
 //! 主题模块见同目录文件；本文件只保留模块声明与 run()。
 
 mod applog;
+mod chat_history;
 mod config;
 mod contacts;
 mod notes;
@@ -11,6 +12,7 @@ mod terminal_files;
 mod token_usage;
 mod types;
 
+use chat_history::{chat_history_load, chat_history_sessions};
 use config::{get_config, read_corner_view_script, spawn_config_watcher, ConfigState};
 use contacts::{
     bootstrap, create_terminal_contact, rename_terminal_contact, set_presence, ContactStore,
@@ -103,6 +105,8 @@ pub fn run() {
             set_presence,
             token_usage_last,
             token_usage_snapshot,
+            chat_history_sessions,
+            chat_history_load,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Retro Messenger")

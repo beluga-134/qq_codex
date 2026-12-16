@@ -11,8 +11,8 @@ import {
   type ProjectFolderLocation,
 } from "./types";
 import {
-  normalizeTerminalName, previewActiveContactId, previewContacts, previewConfig, previewCreateTerminalContact,
-  previewTokenUsage, previewUser, resolvePreviewProjectFolder,
+  normalizeTerminalName, previewActiveContactId, previewChatHistoryLoad, previewChatHistorySessions, previewContacts, previewConfig,
+  previewCreateTerminalContact, previewTokenUsage, previewUser, resolvePreviewProjectFolder,
 } from "./preview-mock";
 
 export interface PtyExit {
@@ -191,6 +191,49 @@ export interface CornerViewScriptResponse {
   modified: number | null;
   /** 读文件/校验失败的说明；正常 null */
   error: string | null;
+}
+
+// ---- 聊天记录对话框：读 pi 写在 WSL 里的会话文件（见 src-tauri/src/chat_history.rs） ----
+
+export interface ChatSessionMeta {
+  /** 固定 "pi" */
+  cli: "pi";
+  /** WSL 里的绝对路径 */
+  path: string;
+  id: string | null;
+  cwd: string | null;
+  /** pi 的会话名 / Claude 的 summary；Codex 没有 */
+  name: string | null;
+  startedAt: number | null;
+  updatedAt: number;
+  size: number;
+}
+
+export interface ChatHistorySessions {
+  home: string | null;
+  sessions: ChatSessionMeta[];
+  /** 目录读不了就记在这里 */
+  errors: Record<string, string>;
+}
+
+export interface ChatMessage {
+  text: string;
+  /** Unix 毫秒 */
+  at: number | null;
+}
+
+export interface ChatAnswer extends ChatMessage {
+  /** true = 这一轮的正式回复；false = 中途解说（"我先看看…"），界面默认折起来 */
+  final: boolean;
+}
+
+export interface ChatTurn {
+  q: ChatMessage;
+  answers: ChatAnswer[];
+}
+
+export interface ChatHistorySession extends ChatSessionMeta {
+  turns: ChatTurn[];
 }
 
 function isTauri(): boolean {
@@ -375,5 +418,27 @@ export const backend = {
   async readCornerViewScript(): Promise<CornerViewScriptResponse> {
     if (!isTauri()) return { url: null, path: "", modified: null, error: null };
     return invoke<CornerViewScriptResponse>("read_corner_view_script");
+  },
+
+  /** 列 WSL 里 pi 的会话文件：target 是会话文件 → 同目录的兄弟；是目录 → 那个目录；空 → 全部 */
+  async chatHistorySessions(target: string, distribution: string | null): Promise<ChatHistorySessions> {
+    if (isTauri()) {
+      return invoke<ChatHistorySessions>("chat_history_sessions", {
+        target: target.trim() || null,
+        distribution: distribution?.trim() || null,
+      });
+    }
+    return previewChatHistorySessions(target);
+  },
+
+  /** 解析一个会话文件成一轮轮「提问 → 纯回复」 */
+  async chatHistoryLoad(path: string, distribution: string | null): Promise<ChatHistorySession> {
+    if (isTauri()) {
+      return invoke<ChatHistorySession>("chat_history_load", {
+        path,
+        distribution: distribution?.trim() || null,
+      });
+    }
+    return previewChatHistoryLoad(path);
   },
 };

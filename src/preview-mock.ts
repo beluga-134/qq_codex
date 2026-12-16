@@ -3,7 +3,8 @@
 //! 项目路径解析（给预览里加项目文件夹用）、假终端输出、token 面板的示例数字。
 //! 桌面版一律走 backend.ts 的 invoke，不会碰到这个文件里的东西。
 import type {
-  AppConfig, DayUsage, ModelUsageRow, PeriodData, PeriodId, TokenUsageSnapshot, UsageTotals,
+  AppConfig, ChatAnswer, ChatHistorySession, ChatHistorySessions, ChatSessionMeta, ChatTurn, DayUsage, ModelUsageRow,
+  PeriodData, PeriodId, TokenUsageSnapshot, UsageTotals,
 } from "./backend";
 import { TERMINAL_CONTACT_ID, type Contact, type ProjectFolderLocation } from "./types";
 
@@ -304,3 +305,55 @@ export const previewConfig: AppConfig = {
   openWith: null,
   cornerView: { script: "corner_view/stage.js", autoReload: true },
 };
+
+// ---- 聊天记录对话框的假会话（浏览器预览看样子用） ----
+
+const previewChatNow = Date.now();
+const previewChatMinutesAgo = (minutes: number): number => previewChatNow - minutes * 60_000;
+
+const previewChatSessions: ChatSessionMeta[] = [
+  { cli: "pi", path: "/home/u/.pi/agent/sessions/--mnt-e-qq_codex-qq_codex--/a.jsonl", id: "a", cwd: "/mnt/e/qq_codex/qq_codex", name: "20261215 qq_codex #1", startedAt: previewChatMinutesAgo(90), updatedAt: previewChatMinutesAgo(3), size: 834_000 },
+];
+
+const previewChatAnswer = (text: string, minutesAgo: number, final = true): ChatAnswer => ({ text, at: previewChatMinutesAgo(minutesAgo), final });
+
+const previewChatTurns: ChatTurn[] = [
+  {
+    q: { text: "给几个脚本的相对路径给我我测试下", at: previewChatMinutesAgo(88) },
+    answers: [previewChatAnswer("当前目录下的几个脚本相对路径：\n\n- `scripts/check.sh`\n- `scripts/dev.sh`\n- `scripts/deploy-formal2.ps1`\n\n点击路径可以直接打开。", 87)],
+  },
+  {
+    q: { text: "打开还是失败啊", at: previewChatMinutesAgo(60) },
+    answers: [
+      previewChatAnswer("我先看看 `openTerminalFile` 里是怎么处理的。", 59, false),
+      previewChatAnswer("找到一个先挡路的坑：`src/terminal.ts` 的 `openTerminalFile` 里只判断了 `error instanceof Error`，但 Tauri 后端返回的错误是字符串，所以全被吞成了\"打开文件失败\"。\n\n```ts\nif (error instanceof Error) {\n  return error.message;\n}\nreturn String(error);\n```\n\n改法：把 `String(error)` 兜底加上，**同时**把 toast 透出后端的原始错误，这样下次失败能看到真实原因。\n\n- 第一行改 `error instanceof Error ? error.message : String(error)`\n- 后端 `open_terminal_file` 的错误原样返回\n- 这一条故意写得很长，用来看折叠成三行之后展开/收起的效果，多写几句凑一下长度，再补一句。", 58),
+    ],
+  },
+  {
+    q: { text: "可以点击，但打开文件失败", at: previewChatMinutesAgo(20) },
+    answers: [
+      previewChatAnswer("收到，我先复现一下。", 19, false),
+      previewChatAnswer("复现了：toast 里显示的是 \"打开文件失败\"，看不到真实原因。", 18, false),
+      previewChatAnswer("已修：`src/terminal.ts` 改成 `error instanceof Error ? error.message : String(error)`，并部署到 formal_8。", 4),
+    ],
+  },
+];
+
+const previewChatTurnsByPath: Record<string, ChatTurn[]> = {
+  [previewChatSessions[0]!.path]: previewChatTurns,
+};
+
+export function previewChatHistorySessions(target: string): ChatHistorySessions {
+  // 预览里只有一个假会话：给目录就按 cwd 过滤，给会话文件就当它同目录的兄弟
+  const key = target.trim().replace(/\/+$/, "").replace(/\//g, "-");
+  const sessions = target.endsWith(".jsonl") || !key
+    ? previewChatSessions
+    : previewChatSessions.filter((s) => (s.cwd ?? "").replace(/\//g, "-") === key);
+  return { home: "/home/u", sessions: structuredClone(sessions), errors: {} };
+}
+
+export async function previewChatHistoryLoad(path: string): Promise<ChatHistorySession> {
+  const meta = previewChatSessions.find((s) => s.path === path) ?? previewChatSessions[0]!;
+  await new Promise((resolve) => setTimeout(resolve, 250));
+  return { ...structuredClone(meta), turns: structuredClone(previewChatTurnsByPath[meta.path] ?? []) };
+}
